@@ -202,6 +202,139 @@ section('swing_trades table exists in DB');
   assert(row && row.name === 'swing_trades', `swing_trades table exists`);
 }
 
+// ── Phase 8.1: tierFor ────────────────────────────────────────────────────────
+
+section('tierFor — three tiers and low-sample edge');
+
+{
+  const { tierFor } = require('../core/risk');
+
+  // VALIDATED: both rows exist, neither low_sample, both positive expectancy
+  assert(tierFor({
+    IS:  { expectancy_r: 0.5, low_sample: 0 },
+    OOS: { expectancy_r: 0.3, low_sample: 0 },
+  }) === 'VALIDATED', `tierFor: VALIDATED when both rows positive`);
+
+  // NEGATIVE: IS row exists, not low_sample, expectancy <= 0
+  assert(tierFor({
+    IS:  { expectancy_r: -0.2, low_sample: 0 },
+    OOS: null,
+  }) === 'NEGATIVE', `tierFor: NEGATIVE when IS has negative expectancy`);
+
+  // NEGATIVE: OOS row is negative
+  assert(tierFor({
+    IS:  { expectancy_r: 0.4, low_sample: 0 },
+    OOS: { expectancy_r: -0.1, low_sample: 0 },
+  }) === 'NEGATIVE', `tierFor: NEGATIVE when OOS has negative expectancy`);
+
+  // UNPROVEN: no rows
+  assert(tierFor({ IS: null, OOS: null }) === 'UNPROVEN',
+    `tierFor: UNPROVEN when no rows`);
+
+  // UNPROVEN: IS exists but is low_sample (even if negative)
+  assert(tierFor({
+    IS:  { expectancy_r: -0.5, low_sample: 1 },
+    OOS: null,
+  }) === 'UNPROVEN', `tierFor: UNPROVEN when IS is low_sample`);
+
+  // UNPROVEN: IS positive but OOS not run
+  assert(tierFor({
+    IS:  { expectancy_r: 0.8, low_sample: 0 },
+    OOS: null,
+  }) === 'UNPROVEN', `tierFor: UNPROVEN when OOS not run`);
+}
+
+// ── Phase 8.1: NEGATIVE signals hidden by default ────────────────────────────
+
+section('NEGATIVE signals hidden by default, visible with includeNegative');
+
+{
+  const { scan } = require('../intelligence/swing-scanner');
+
+  // With empty universe: hiddenCount should be 0
+  const r = scan([], []);
+  assert(typeof r.hiddenCount === 'number', `scan: hiddenCount is number`);
+  assert(r.hiddenCount === 0,               `empty universe: hiddenCount=0`);
+  assert(Array.isArray(r.staleSymbols),     `scan: staleSymbols is array`);
+  assert(typeof r.asOf === 'string',        `scan: asOf is string`);
+
+  // scan with includeNegative: hiddenCount always 0 (nothing filtered)
+  const r2 = scan([], [], { includeNegative: true });
+  assert(r2.hiddenCount === 0, `includeNegative: hiddenCount=0`);
+}
+
+// ── Phase 8.1: explain shape ──────────────────────────────────────────────────
+
+section('explain — returns null for unknown symbol, correct shape otherwise');
+
+{
+  const { explain } = require('../intelligence/swing-scanner');
+
+  // Unknown symbol → null
+  const noResult = explain('__NO_SUCH_SYMBOL__');
+  assert(noResult === null, `explain: null for unknown symbol`);
+
+  // Insert enough fake candles for a real explain() call (must be within 5-year query window)
+  const baseDate = new Date();
+  baseDate.setDate(baseDate.getDate() - 90); // 90 days ago
+  for (let k = 0; k < 60; k++) {
+    const d = new Date(baseDate);
+    d.setDate(d.getDate() + k);
+    const p = 100 + k * 0.5;
+    db.prepare(`
+      INSERT OR IGNORE INTO daily_candles (symbol, date, open, high, low, close, volume, source)
+      VALUES ('__EXPLAIN_SYM__', ?, ?, ?, ?, ?, 1000, 'TEST')
+    `).run(d.toISOString().slice(0, 10), p, p + 2, p - 1, p + 1);
+  }
+
+  const result = explain('__EXPLAIN_SYM__');
+  assert(result !== null,              `explain: returns object for known symbol`);
+  assert(typeof result.symbol === 'string', `explain: symbol present`);
+  assert(typeof result.asOf === 'string',   `explain: asOf present`);
+  assert(typeof result.close === 'number',  `explain: close is number`);
+  assert(typeof result.hat === 'object',    `explain: hat is object`);
+  assert(['BULL', 'BEAR', 'NONE'].includes(result.hat.hat), `explain: hat.hat is valid`);
+  assert(Array.isArray(result.results),     `explain: results is array`);
+  // 6 setups × 2 directions = 12 results
+  assert(result.results.length === 12,
+    `explain: 12 results (got ${result.results.length})`);
+
+  // Every result has a tier
+  const tiers = new Set(result.results.map(r => r.tier));
+  for (const t of tiers) {
+    assert(['VALIDATED', 'UNPROVEN', 'NEGATIVE'].includes(t),
+      `explain: tier '${t}' is valid`);
+  }
+
+  // SMM Checklist results have tide/wave rows even when hat does not match
+  const smmResults = result.results.filter(r => r.setupId === 'smm-checklist');
+  assert(smmResults.length === 2, `explain: 2 smm-checklist results (LONG+SHORT)`);
+  for (const sr of smmResults) {
+    if (sr.rows.length > 0) {
+      const hasTide = sr.rows.some(r => r.id === 'tide');
+      const hasWave = sr.rows.some(r => r.id === 'wave');
+      assert(hasTide && hasWave, `smm-checklist: tide+wave rows present in result`);
+    }
+    // If rows is empty it means i < 1; skip
+  }
+
+  // No journal lines written
+  const journalBefore = readAll().length;
+  explain('__EXPLAIN_SYM__');
+  const journalAfter = readAll().length;
+  assert(journalBefore === journalAfter, `explain: does not write to journal`);
+
+  // Cleanup
+  db.prepare(`DELETE FROM daily_candles WHERE symbol='__EXPLAIN_SYM__'`).run();
+}
+
+// ── Phase 8.1: config key ─────────────────────────────────────────────────────
+
+section('Phase 8.1 config keys');
+
+assert(typeof config.SWING_ALERT_HIDE_NEGATIVE === 'boolean',
+  `SWING_ALERT_HIDE_NEGATIVE is boolean (got ${typeof config.SWING_ALERT_HIDE_NEGATIVE})`);
+
 // ── Cleanup test data ─────────────────────────────────────────────────────────
 
 db.prepare(`DELETE FROM swing_trades WHERE symbol LIKE '__TEST%'`).run();

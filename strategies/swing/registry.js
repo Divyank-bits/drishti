@@ -41,8 +41,8 @@ for (const file of files) {
       log('WARN', `${file}: missing name getter — skipped`);
       continue;
     }
-    if (typeof inst.evaluate !== 'function') {
-      log('WARN', `${file}: missing evaluate() — skipped`);
+    if (typeof inst._evaluate !== 'function') {
+      log('WARN', `${file}: missing _evaluate() — skipped`);
       continue;
     }
 

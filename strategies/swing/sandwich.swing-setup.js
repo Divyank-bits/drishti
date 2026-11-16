@@ -15,7 +15,7 @@ class SandwichSetup extends BaseSwingSetup {
   get name()      { return 'Sandwich Breakout'; }
   get sourceRef() { return 'PAPA #7'; }
 
-  evaluate({ daily, features, i, direction }) {
+  _evaluate({ daily, features, i, direction }) {
     if (i < 5) return this._result(direction, { state: 'NONE' });
 
     const rows = [];
@@ -27,38 +27,35 @@ class SandwichSetup extends BaseSwingSetup {
     }
 
     // ── Observation: find at least 4 consecutive alternating red/green candles ─
-    // whose combined high-low range is <= 2 × ATR14 [assumption for "ranging"]
-    // Look back enough bars to find the pattern
+    // The run must end at bar i-1 ("the next candle" per PAPA #7) and the
+    // combined high-low range must be <= 2 × ATR14 [assumption for "ranging"].
+    // Walk backward from i-1 collecting alternating candles.
     const minInside = 4;
     let rangeStart = -1;
     let rangeHigh  = -Infinity;
     let rangeLow   = Infinity;
 
-    // Scan backward to find the most recent qualifying sandwich range
-    for (let start = i - 1; start >= Math.max(0, i - config.SWING_SETUP_VALID_BARS); start--) {
-      // Collect consecutive alternating candles ending at start + count - 1
-      let count = 0;
+    {
+      let count  = 0;
       let rHigh  = -Infinity;
       let rLow   =  Infinity;
 
-      for (let j = start; j <= i - 1; j++) {
+      for (let j = i - 1; j >= Math.max(0, i - config.SWING_SETUP_VALID_BARS); j--) {
         const c = daily[j];
-        // Check alternating: each candle must be opposite color to previous
         if (count > 0) {
-          const prevBull = daily[j - 1].close > daily[j - 1].open;
+          const nextBull = daily[j + 1].close > daily[j + 1].open;
           const thisBull = c.close > c.open;
-          if (prevBull === thisBull) break; // not alternating
+          if (nextBull === thisBull) break; // not alternating — stop here
         }
         rHigh  = Math.max(rHigh, c.high);
         rLow   = Math.min(rLow, c.low);
         count++;
-      }
-
-      if (count >= minInside && (rHigh - rLow) <= 2 * atr) {
-        rangeStart = start;
-        rangeHigh  = rHigh;
-        rangeLow   = rLow;
-        break;
+        if (count >= minInside && (rHigh - rLow) <= 2 * atr) {
+          rangeStart = j;
+          rangeHigh  = rHigh;
+          rangeLow   = rLow;
+          // keep extending to get the full run
+        }
       }
     }
 

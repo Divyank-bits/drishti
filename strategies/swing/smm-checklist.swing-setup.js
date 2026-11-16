@@ -7,7 +7,7 @@
 'use strict';
 
 const config = require('../../config');
-const { BaseSwingSetup, hatAt, targetFor, riskReward, naRow } = require('./base.swing-setup');
+const { BaseSwingSetup, hatAt, hatDetail, targetFor, riskReward, naRow } = require('./base.swing-setup');
 const { detectAll } = require('../../analysis/candles');
 const { trendAt, levelsAt } = require('../../analysis/swings');
 const { retracementAt } = require('../../analysis/fibonacci');
@@ -19,16 +19,27 @@ class SmmChecklistSetup extends BaseSwingSetup {
   get name()      { return 'SMM Decision Check List'; }
   get sourceRef() { return 'SMM Decision Check List'; }
 
-  evaluate({ daily, features, i, direction }) {
+  _evaluate({ daily, features, i, direction }) {
     if (i < 1) return this._result(direction, { state: 'NONE' });
 
     // ── Hat (Tide × Wave) ──────────────────────────────────────────────────────
-    const hat = hatAt(daily, features, i);
+    const { tide, wave, hat } = hatDetail(daily, features, i);
     const wantBull = direction === 'LONG';
     const hatMatch = (wantBull && hat === 'BULL') || (!wantBull && hat === 'BEAR');
-    if (!hatMatch) return this._result(direction, { state: 'NONE' });
 
     const rows = [];
+
+    // Push tide and wave rows before early-return so /smm why can explain non-matches
+    const tideOk = wantBull ? (tide === 'UP' || tide === 'FLAT_AFTER_DOWN')
+                            : (tide === 'DOWN' || tide === 'FLAT_AFTER_UP');
+    rows.push({ id: 'tide', label: 'Tide (weekly)',
+      status: tideOk ? 'PASS' : 'FAIL', detail: tide });
+
+    const waveOk = wantBull ? (wave === 'BUY') : (wave === 'SELL');
+    rows.push({ id: 'wave', label: `Wave (${config.SWING_WAVE_OSCILLATOR} crossover)`,
+      status: waveOk ? 'PASS' : 'FAIL', detail: wave });
+
+    if (!hatMatch) return this._result(direction, { state: 'NONE', rows });
 
     // ── Row 1: Candlestick pattern ─────────────────────────────────────────────
     const trendFiveBarsAgo = i >= 5 ? trendAt(features, i - 5) : null;

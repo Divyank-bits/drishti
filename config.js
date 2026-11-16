@@ -147,6 +147,8 @@ const config = {
   SWING_SCAN_TIME: process.env.SWING_SCAN_TIME || '15:45',  // HH:MM IST
   SWING_ACCOUNT_SIZE: parseInt(process.env.SWING_ACCOUNT_SIZE || '500000', 10),
   SWING_RISK_PCT_PER_TRADE: parseFloat(process.env.SWING_RISK_PCT_PER_TRADE || '1.0'),
+  // Hide signals whose backtest evidence is NEGATIVE by default; /smm all shows them
+  SWING_ALERT_HIDE_NEGATIVE: process.env.SWING_ALERT_HIDE_NEGATIVE !== 'false',
 
   // ── Anti-Hunt Config Knobs (Pre-Phase 5) ──────────────────────────────────
   // When false, Rule 3 volume gate is skipped — required when DATA_SOURCE=NSE (volume is always 0)

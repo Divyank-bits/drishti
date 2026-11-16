@@ -1,8 +1,8 @@
 /**
  * @file base.swing-setup.js
- * @description Phase 7: abstract base class for swing setup plugins.
+ * @description Phase 7/8.1: abstract base class for swing setup plugins.
  *              Also exports shared helpers used by all setups:
- *              hatAt, targetFor, riskReward.
+ *              hatAt, hatDetail, targetFor, riskReward.
  */
 
 'use strict';
@@ -24,19 +24,30 @@ class BaseSwingSetup {
   get directions(){ return ['LONG', 'SHORT']; }
 
   /**
-   * Evaluates the setup at bar i.
+   * Template method — calls _evaluate(ctx), then stamps asOf and riskReward.
+   * Subclasses must implement _evaluate(), not evaluate().
+   */
+  evaluate(ctx) {
+    const result = this._evaluate(ctx);
+    const { daily, i } = ctx;
+    result.asOf = (daily[i] && daily[i].date) ? daily[i].date : null;
+    if (result.stopLoss !== null && result.target !== null && daily[i]) {
+      result.riskReward = riskReward(daily[i].close, result.stopLoss, result.target, result.direction);
+    }
+    return result;
+  }
+
+  /**
+   * Subclass implementation — evaluates the setup at bar i.
    * @param {{ daily: Array, features: object, i: number, direction: 'LONG'|'SHORT' }} ctx
    * @returns {object} — Setup Result Shape
    */
-  evaluate(ctx) {  // eslint-disable-line no-unused-vars
-    throw new Error(`${this.constructor.name} must implement evaluate()`);
+  _evaluate(ctx) {  // eslint-disable-line no-unused-vars
+    throw new Error(`${this.constructor.name} must implement _evaluate()`);
   }
 
   /** Builds a skeleton result. Subclasses fill in state/rows/stop/target. */
   _result(direction, { state = 'NONE', subtype = null, rows = [], stopLoss = null, target = null, blockedBy = null } = {}) {
-    const rr = (stopLoss !== null && target !== null)
-      ? riskReward(null, stopLoss, target, direction) // provisional — real entry filled by backtester
-      : null;
     return {
       setupId:    this.id,
       setupName:  this.name,
@@ -44,10 +55,10 @@ class BaseSwingSetup {
       direction,
       subtype,
       state,
-      asOf:       null,  // filled by caller with daily[i].date
+      asOf:       null,  // stamped by evaluate() template method
       stopLoss,
       target,
-      riskReward: rr,
+      riskReward: null,  // stamped by evaluate() template method
       rows,
       blockedBy,
     };
@@ -57,13 +68,12 @@ class BaseSwingSetup {
 // ── Shared helpers ────────────────────────────────────────────────────────────
 
 /**
- * Computes the Hat (Tide × Wave) at bar i.
- * Returns 'BULL' | 'BEAR' | 'NONE'.
- *
- * Tide (weekly): tideAt() returns UP/FLAT_AFTER_DOWN → Buy; DOWN/FLAT_AFTER_UP → Sell.
+ * Returns the tide, wave, and hat at bar i.
+ * Tide (weekly): tideAt() → UP/FLAT_AFTER_DOWN → Buy; DOWN/FLAT_AFTER_UP → Sell.
  * Wave (daily):  Stochastic or RSI crossover within SWING_CROSSOVER_LOOKBACK bars.
+ * @returns {{ tide: string, wave: 'BUY'|'SELL'|'NONE', hat: 'BULL'|'BEAR'|'NONE' }}
  */
-function hatAt(daily, features, i) {
+function hatDetail(daily, features, i) {
   const tide = tideAt(daily, i);
   const tideBuy  = tide === 'UP' || tide === 'FLAT_AFTER_DOWN';
   const tideSell = tide === 'DOWN' || tide === 'FLAT_AFTER_UP';
@@ -74,15 +84,12 @@ function hatAt(daily, features, i) {
   if (config.SWING_WAVE_OSCILLATOR === 'STOCH') {
     const { stochK, stochD } = features;
     const lookback = config.SWING_CROSSOVER_LOOKBACK;
-    // Buy: %K crossed above %D within lookback bars, %K was at/below oversold in the 3 bars before the cross
     if (crossedAbove(stochK, stochD, i, lookback)) {
-      // Check that %K was oversold in [i-lookback-2 .. i]
       const checkStart = Math.max(0, i - lookback - 2);
       for (let j = checkStart; j <= i; j++) {
         if (stochK[j] !== null && stochK[j] <= config.SWING_STOCH_OVERSOLD) { waveBuy = true; break; }
       }
     }
-    // Sell: %K crossed below %D within lookback, %K was at/above overbought
     if (crossedBelow(stochK, stochD, i, lookback)) {
       const checkStart = Math.max(0, i - lookback - 2);
       for (let j = checkStart; j <= i; j++) {
@@ -90,7 +97,6 @@ function hatAt(daily, features, i) {
       }
     }
   } else {
-    // RSI mode: crossing up through 40 / down through 60
     const rsi = features.rsi14;
     const lookback = config.SWING_CROSSOVER_LOOKBACK;
     const forty  = new Array(rsi.length).fill(40);
@@ -99,9 +105,17 @@ function hatAt(daily, features, i) {
     if (crossedBelow(rsi, sixty,  i, lookback)) waveSell = true;
   }
 
-  if (tideBuy  && waveBuy)  return 'BULL';
-  if (tideSell && waveSell) return 'BEAR';
-  return 'NONE';
+  const wave = waveBuy ? 'BUY' : (waveSell ? 'SELL' : 'NONE');
+  const hat  = (tideBuy && waveBuy) ? 'BULL' : (tideSell && waveSell) ? 'BEAR' : 'NONE';
+  return { tide, wave, hat };
+}
+
+/**
+ * Computes the Hat (Tide × Wave) at bar i.
+ * Returns 'BULL' | 'BEAR' | 'NONE'.
+ */
+function hatAt(daily, features, i) {
+  return hatDetail(daily, features, i).hat;
 }
 
 /**
@@ -129,19 +143,18 @@ function targetFor(levels, entry, direction) {
 }
 
 /**
- * Computes reward/risk ratio.
- * entry may be null; uses stop/target distance only.
+ * Computes reward/risk ratio from a real entry price.
+ * Returns null when any of entry, stop, or target is null/zero-risk.
  * @param {number|null} entry
  * @param {number}      stop
  * @param {number}      target
- * @param {'LONG'|'SHORT'} direction
+ * @param {'LONG'|'SHORT'} direction  (unused, kept for call-site compat)
  * @returns {number|null}
  */
-function riskReward(entry, stop, target, direction) {
-  if (stop === null || target === null) return null;
-  const ref = entry !== null ? entry : (direction === 'LONG' ? stop + 1e-9 : stop - 1e-9);
-  const risk   = Math.abs(ref - stop);
-  const reward = Math.abs(target - ref);
+function riskReward(entry, stop, target, direction) {  // eslint-disable-line no-unused-vars
+  if (entry === null || stop === null || target === null) return null;
+  const risk   = Math.abs(entry - stop);
+  const reward = Math.abs(target - entry);
   if (risk === 0) return null;
   return reward / risk;
 }
@@ -151,4 +164,4 @@ function naRow(id, label) {
   return { id, label, status: 'NA', detail: 'undefined in source material' };
 }
 
-module.exports = { BaseSwingSetup, hatAt, targetFor, riskReward, naRow };
+module.exports = { BaseSwingSetup, hatAt, hatDetail, targetFor, riskReward, naRow };

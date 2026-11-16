@@ -15,7 +15,7 @@ class MotherCandleSetup extends BaseSwingSetup {
   get name()      { return 'Mother Candle'; }
   get sourceRef() { return 'PAPA #16/#17/#18'; }
 
-  evaluate({ daily, features, i, direction }) {
+  _evaluate({ daily, features, i, direction }) {
     if (i < config.SWING_MOTHER_MIN_INSIDE + 2) return this._result(direction, { state: 'NONE' });
 
     const rows = [];

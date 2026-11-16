@@ -429,6 +429,102 @@ for (const setup of allSetups) {
   }
 }
 
+// ── Phase 8.1 Gate 2: riskReward(null) returns null ──────────────────────────
+
+section('riskReward(null) → null');
+
+{
+  const { riskReward } = require('../strategies/swing/base.swing-setup');
+  assert(riskReward(null, 90, 130, 'LONG') === null, `riskReward(null) → null`);
+  assert(riskReward(100,  90, 130, 'LONG') !== null, `riskReward(100) → number`);
+  assert(typeof riskReward(100, 90, 130, 'LONG') === 'number', `riskReward returns number when entry given`);
+}
+
+// ── Phase 8.1 Gate 2: TRIGGERED results report correct asOf and RR ──────────
+
+section('TRIGGERED: asOf = candle date, riskReward = |target-close|/|close-stop|');
+
+{
+  for (const setup of allSetups) {
+    const daily    = uptrendArray(200, 100);
+    const features = buildFeatures(daily);
+    for (let i = 60; i < 180; i++) {
+      for (const dir of ['LONG', 'SHORT']) {
+        const r = setup.evaluate({ daily, features, i, direction: dir });
+        if (r.state !== 'TRIGGERED') continue;
+
+        assert(r.asOf === daily[i].date,
+          `${setup.id} ${dir}: asOf = daily[i].date (${r.asOf} vs ${daily[i].date})`);
+
+        if (r.stopLoss !== null && r.target !== null) {
+          const entry    = daily[i].close;
+          const expected = Math.abs(r.target - entry) / Math.abs(entry - r.stopLoss);
+          assert(Math.abs(r.riskReward - expected) < 1e-6,
+            `${setup.id} ${dir}: riskReward = |target-close|/|close-stop| (got ${r.riskReward?.toFixed(4)} expected ${expected.toFixed(4)})`);
+          assert(r.riskReward > 0,
+            `${setup.id} ${dir}: riskReward > 0`);
+        }
+        break;
+      }
+    }
+  }
+}
+
+// ── Phase 8.1 Gate 4: Sandwich run must end at bar i-1 ───────────────────────
+
+section('Sandwich: run ending 3 bars before breakout → NONE');
+
+{
+  const setup = getById('sandwich');
+  const daily = flatArray(80, 200);
+
+  // Alternating run at bars 50-54 (5 bars), but NOT ending at bar i-1 for trigger at 59
+  const colorsRun = ['red', 'green', 'red', 'green', 'red'];
+  for (let k = 0; k < 5; k++) {
+    const isGreen = colorsRun[k] === 'green';
+    daily[50 + k] = {
+      date: daily[50 + k].date,
+      open: isGreen ? 200 : 202, high: 203, low: 198,
+      close: isGreen ? 202 : 200, volume: 800,
+    };
+  }
+  // Bars 55, 56, 57, 58: plain candles (not alternating with the run) — gap between run and trigger
+  for (let k = 55; k <= 58; k++) {
+    daily[k] = { date: daily[k].date, open: 201, high: 204, low: 199, close: 202, volume: 900 };
+  }
+  // Bar 59: breakout close above prev high
+  daily[59] = { date: daily[59].date, open: 202, high: 208, low: 201, close: 207, volume: 1600 };
+
+  const features = buildFeatures(daily);
+  const r = setup.evaluate({ daily, features, i: 59, direction: 'LONG' });
+  // Run ends at bar 54, but trigger is at bar 59: bar 58 is the previous candle.
+  // The run does NOT end at i-1 = 58, so Sandwich should return NONE.
+  assert(r.state === 'NONE',
+    `Sandwich: run ending at bar 54 (not i-1=58) → NONE (got ${r.state})`);
+}
+
+{
+  // Positive: alternating run ends at exactly i-1
+  const setup = getById('sandwich');
+  const daily = flatArray(80, 200);
+  const colors = ['red', 'green', 'red', 'green', 'red'];
+  for (let k = 0; k < 5; k++) {
+    const isGreen = colors[k] === 'green';
+    daily[60 + k] = {
+      date: daily[60 + k].date,
+      open: isGreen ? 200 : 202, high: 203, low: 198,
+      close: isGreen ? 202 : 200, volume: 800,
+    };
+  }
+  // Bar 65: breakout close above prev high (203); prev bar = 64 is last of run
+  daily[65] = { date: daily[65].date, open: 202, high: 208, low: 201, close: 207, volume: 1600 };
+
+  const features = buildFeatures(daily);
+  const r = setup.evaluate({ daily, features, i: 65, direction: 'LONG' });
+  assert(['TRIGGERED', 'WATCH'].includes(r.state),
+    `Sandwich: run ending at i-1=64 → TRIGGERED or WATCH (got ${r.state})`);
+}
+
 // ── Results ───────────────────────────────────────────────────────────────────
 
 console.log(`\n${'─'.repeat(50)}`);

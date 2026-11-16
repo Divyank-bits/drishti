@@ -51,7 +51,7 @@ class TelegramNotifier {
       { command: 'pause',      description: 'Pause new trade entries' },
       { command: 'resume',     description: 'Resume trade entries' },
       { command: 'squareoff',  description: 'Manually square off all positions' },
-      { command: 'smm',        description: 'Swing signals — /smm [SYMBOL] [enter/exit ...]' },
+      { command: 'smm',        description: 'Swing signals — /smm [SYMBOL|all|why|enter|exit]' },
       { command: 'help',       description: 'Show all available commands' },
     ]).catch(err => log('WARN', `setMyCommands failed: ${err.message}`));
   }
@@ -76,7 +76,10 @@ class TelegramNotifier {
           `/scan SYMBOL --confirm — rules + Claude confirmation\n` +
           `/smm — swing signal scan (all universe)\n` +
           `/smm SYMBOL — swing scan for one symbol\n` +
-          `/smm enter SYMBOL SETUP_ID [LONG|SHORT] — log entry\n` +
+          `/smm all — include NEGATIVE-tier signals\n` +
+          `/smm all SYMBOL — include NEGATIVE for one symbol\n` +
+          `/smm why SYMBOL [SETUP_ID] — full checklist read-out\n` +
+          `/smm enter SYMBOL SETUP_ID [LONG|SHORT] [PRICE] — log entry\n` +
           `/smm exit SYMBOL PRICE — log exit\n` +
           `/smm positions — list open swing trades\n` +
           `/pause — block new trade entries\n` +
@@ -347,9 +350,8 @@ class TelegramNotifier {
 
   // ── /smm command handler ──────────────────────────────────────────────────
 
-  _handleSmm(chatId, text) {
+  async _handleSmm(chatId, text) {
     const parts = text.split(/\s+/);
-    // parts[0] = '/smm'
     const sub   = (parts[1] || '').toLowerCase();
 
     // /smm positions
@@ -357,17 +359,16 @@ class TelegramNotifier {
       const { readOpen } = require('../journal/swing-journal');
       const open = readOpen();
       if (open.length === 0) {
-        this._bot.sendMessage(chatId, `No open swing trades.${footer()}`);
+        this._bot.sendMessage(chatId, `No open swing trades.`);
         return;
       }
       const lines = open.map((t, idx) =>
-        `${idx + 1}. *${t.symbol}* | ${t.setup_id} | ${t.direction}\n` +
-        `   Entry: ₹${t.entry_price} | Stop: ₹${t.stop_loss} | Shares: ${t.shares}\n` +
+        `${idx + 1}. ${t.symbol} | ${t.setup_id} | ${t.direction}\n` +
+        `   Entry: Rs ${t.entry_price} | Stop: Rs ${t.stop_loss} | Shares: ${t.shares}\n` +
         `   Date: ${t.trade_date}`
       );
       this._bot.sendMessage(chatId,
-        `*Open Swing Trades (${open.length})*\n\n${lines.join('\n\n')}${footer()}`,
-        { parse_mode: 'Markdown' }
+        `Open Swing Trades (${open.length})\n\n${lines.join('\n\n')}`
       );
       return;
     }
@@ -377,48 +378,58 @@ class TelegramNotifier {
       const symbol    = (parts[2] || '').toUpperCase();
       const exitPrice = parseFloat(parts[3]);
       if (!symbol || isNaN(exitPrice)) {
-        this._bot.sendMessage(chatId, `Usage: /smm exit SYMBOL PRICE\nExample: /smm exit RELIANCE 2950${footer()}`);
+        this._bot.sendMessage(chatId, `Usage: /smm exit SYMBOL PRICE\nExample: /smm exit RELIANCE 2950`);
         return;
       }
       const { writeExit, readOpen } = require('../journal/swing-journal');
       const open = readOpen().find(t => t.symbol === symbol);
       if (!open) {
-        this._bot.sendMessage(chatId, `No open trade found for ${symbol}.${footer()}`);
+        this._bot.sendMessage(chatId, `No open trade found for ${symbol}.`);
         return;
       }
       const exitDate = new Date().toISOString().slice(0, 10);
       writeExit({ symbol, exitPrice, exitReason: 'MANUAL', exitDate, notes: null });
       eventBus.emit(EVENTS.SWING_TRADE_EXITED, { symbol, exitPrice, exitDate });
       this._bot.sendMessage(chatId,
-        `*Exit logged*\n${symbol} | ₹${exitPrice} | MANUAL\nDate: ${exitDate}${footer()}`,
-        { parse_mode: 'Markdown' }
+        `Exit logged\n${symbol} | Rs ${exitPrice} | MANUAL\nDate: ${exitDate}`
       );
       return;
     }
 
-    // /smm enter SYMBOL SETUP_ID [LONG|SHORT]
+    // /smm enter SYMBOL SETUP_ID [LONG|SHORT] [PRICE]
     if (sub === 'enter') {
       const symbol    = (parts[2] || '').toUpperCase();
       const setupId   = (parts[3] || '').toLowerCase();
       const direction = (parts[4] || 'LONG').toUpperCase();
+      const fillPrice = parts[5] ? parseFloat(parts[5]) : null;
+
       if (!symbol || !setupId) {
         this._bot.sendMessage(chatId,
-          `Usage: /smm enter SYMBOL SETUP_ID [LONG|SHORT]\nExample: /smm enter RELIANCE smm-checklist LONG${footer()}`
+          `Usage: /smm enter SYMBOL SETUP_ID [LONG|SHORT] [PRICE]\nExample: /smm enter RELIANCE smm-checklist LONG 2890.50`
         );
         return;
       }
-      this._bot.sendMessage(chatId, `Looking up ${symbol}/${setupId}...${footer()}`);
+      this._bot.sendMessage(chatId, `Looking up ${symbol}/${setupId}...`);
 
       try {
+        await this._ensureFreshData(symbol);
         const swingScanner = require('../intelligence/swing-scanner');
-        const { signals } = swingScanner.scan([symbol], [setupId]);
-        const sig = signals.find(s => s.direction === direction)
-                 || signals.find(s => s.direction === (direction === 'LONG' ? 'SHORT' : 'LONG'));
+        const { signals } = swingScanner.scan([symbol], [setupId], { includeNegative: true });
+        // Task 22: no opposite-direction fallback
+        const sig = signals.find(s => s.direction === direction);
 
         if (!sig) {
-          this._bot.sendMessage(chatId, `No TRIGGERED signal for ${symbol}/${setupId} today.${footer()}`);
+          this._bot.sendMessage(chatId, `No TRIGGERED ${direction} signal for ${symbol}/${setupId} today. Nothing logged.`);
           return;
         }
+
+        // Task 23: use fill price when provided; recompute size from actual fill
+        const entryPrice = (fillPrice !== null && !isNaN(fillPrice)) ? fillPrice : sig.entry;
+        const { computeSize } = require('../core/risk');
+        const size = computeSize(entryPrice, sig.stopLoss, direction);
+        const rr   = sig.stopLoss !== null && sig.target !== null
+          ? Math.abs(sig.target - entryPrice) / Math.abs(entryPrice - sig.stopLoss)
+          : null;
 
         const { writeEntry } = require('../journal/swing-journal');
         const tradeDate = new Date().toISOString().slice(0, 10);
@@ -426,61 +437,136 @@ class TelegramNotifier {
           symbol:     sig.symbol,
           setupId:    sig.setupId,
           direction:  sig.direction,
-          entryPrice: sig.entry,
+          entryPrice,
           stopLoss:   sig.stopLoss,
           target:     sig.target,
-          shares:     sig.size.shares,
+          shares:     size.shares,
           tradeDate,
         });
         eventBus.emit(EVENTS.SWING_TRADE_ENTERED, { symbol: sig.symbol, setupId: sig.setupId, direction: sig.direction });
 
         this._bot.sendMessage(chatId,
-          `*Entry logged*\n` +
+          `Entry logged\n` +
           `${sig.symbol} | ${sig.setupName} | ${sig.direction}\n` +
-          `Entry: ₹${sig.entry.toFixed(2)} | Stop: ₹${sig.stopLoss.toFixed(2)} | Target: ₹${sig.target.toFixed(2)}\n` +
-          `RR: ${sig.riskReward.toFixed(1)}× | Shares: ${sig.size.shares} | Capital: ₹${sig.size.capitalRequired.toLocaleString('en-IN')}\n` +
-          `Date: ${tradeDate}${footer()}`,
-          { parse_mode: 'Markdown' }
+          `Entry: Rs ${entryPrice.toFixed(2)} | Stop: Rs ${sig.stopLoss.toFixed(2)} | Target: Rs ${sig.target.toFixed(2)}\n` +
+          `RR: ${rr !== null ? rr.toFixed(1) : 'N/A'}x | Shares: ${size.shares} | Capital: Rs ${size.capitalRequired.toLocaleString('en-IN')}\n` +
+          `Date: ${tradeDate}`
         );
       } catch (err) {
-        this._bot.sendMessage(chatId, `Entry failed: ${err.message}${footer()}`);
+        this._bot.sendMessage(chatId, `Entry failed: ${err.message}`);
       }
       return;
     }
 
-    // /smm [SYMBOL] — scan
-    const symbolFilter = sub && sub !== '' && !['enter', 'exit', 'positions'].includes(sub)
+    // /smm why SYMBOL [SETUP_ID]
+    if (sub === 'why') {
+      const symbol  = (parts[2] || '').toUpperCase();
+      const setupId = parts[3] ? parts[3].toLowerCase() : null;
+      if (!symbol) {
+        this._bot.sendMessage(chatId, `Usage: /smm why SYMBOL [SETUP_ID]\nExample: /smm why RELIANCE`);
+        return;
+      }
+      this._bot.sendMessage(chatId, `Loading checklist for ${symbol}...`);
+      try {
+        await this._ensureFreshData(symbol);
+        const swingScanner = require('../intelligence/swing-scanner');
+        const info = swingScanner.explain(symbol, setupId ? [setupId] : null);
+        if (!info) {
+          this._bot.sendMessage(chatId, `No daily data for ${symbol} — check the symbol name.`);
+          return;
+        }
+        this._sendWhyReport(chatId, info);
+      } catch (err) {
+        this._bot.sendMessage(chatId, `Why check failed: ${err.message}`);
+      }
+      return;
+    }
+
+    // /smm all [SYMBOL] — scan including NEGATIVE-tier signals
+    if (sub === 'all') {
+      const symbolFilter = parts[2] ? [parts[2].toUpperCase()] : null;
+      this._bot.sendMessage(chatId,
+        `Scanning${symbolFilter ? ` ${symbolFilter[0]}` : ' universe'} (all tiers)...`
+      );
+      try {
+        if (symbolFilter) await this._ensureFreshData(symbolFilter[0]);
+        const swingScanner = require('../intelligence/swing-scanner');
+        const { signals, asOf, hiddenCount } = swingScanner.scan(symbolFilter, null, { includeNegative: true });
+        this._sendSignalReport(chatId, signals, asOf, 0);
+      } catch (err) {
+        this._bot.sendMessage(chatId, `Swing scan error: ${err.message}`);
+      }
+      return;
+    }
+
+    // /smm [SYMBOL] — normal scan (hides NEGATIVE by default)
+    const symbolFilter = sub && sub !== ''
       ? [sub.toUpperCase()]
       : null;
 
     this._bot.sendMessage(chatId,
-      `Scanning${symbolFilter ? ` ${symbolFilter[0]}` : ' universe'}...${footer()}`
+      `Scanning${symbolFilter ? ` ${symbolFilter[0]}` : ' universe'}...`
     );
 
     try {
+      if (symbolFilter) await this._ensureFreshData(symbolFilter[0]);
       const swingScanner = require('../intelligence/swing-scanner');
-      const { signals, asOf } = swingScanner.scan(symbolFilter);
-      this._sendSignalReport(chatId, signals, asOf);
+      const { signals, hiddenCount, asOf } = swingScanner.scan(symbolFilter);
+      this._sendSignalReport(chatId, signals, asOf, hiddenCount);
     } catch (err) {
-      this._bot.sendMessage(chatId, `Swing scan error: ${err.message}${footer()}`);
+      this._bot.sendMessage(chatId, `Swing scan error: ${err.message}`);
     }
   }
 
+  /**
+   * Ensure a single-symbol scan has fresh candles (< 4 days old, >= 30 bars).
+   * Silently passes if data is already current.
+   */
+  async _ensureFreshData(symbol) {
+    const { readDailyCandles } = require('../data/db');
+    const today   = new Date().toISOString().slice(0, 10);
+    const fromDate = (() => { const d = new Date(); d.setFullYear(d.getFullYear() - 5); return d.toISOString().slice(0, 10); })();
+    const fourDaysAgo = (() => { const d = new Date(); d.setDate(d.getDate() - 4); return d.toISOString().slice(0, 10); })();
+
+    const candles = readDailyCandles(symbol, fromDate, today);
+    if (candles.length >= 30 && candles[candles.length - 1].date >= fourDaysAgo) return;
+
+    log('INFO', `${symbol}: candles stale or missing — syncing`);
+    const { sync } = require('../data/daily-candles');
+    await sync(symbol).catch(err => log('WARN', `${symbol} sync failed: ${err.message}`));
+  }
+
   _formatSignalCard(sig) {
-    const dir  = sig.direction === 'LONG' ? '🟢' : '🔴';
-    const sub  = sig.subtype ? `\nPattern: ${sig.subtype}` : '';
+    const dir    = sig.direction === 'LONG' ? '🟢' : '🔴';
+    const tierTag = sig.tier === 'VALIDATED' ? '[VALIDATED]' :
+                    sig.tier === 'NEGATIVE'  ? '[NEGATIVE]'  : '[UNPROVEN]';
+    const sub    = sig.subtype ? `\nPattern: ${sig.subtype}` : '';
+    const is  = sig.stats && sig.stats.IS;
+    const oos = sig.stats && sig.stats.OOS;
+    const isLine  = is  ? `IS: ${is.trades} trades, ${(is.win_rate * 100).toFixed(0)}% win, ${is.expectancy_r >= 0 ? '+' : ''}${is.expectancy_r.toFixed(2)}R` : 'IS: not run';
+    const oosLine = oos ? `OOS: ${oos.trades} trades, ${(oos.win_rate * 100).toFixed(0)}% win, ${oos.expectancy_r >= 0 ? '+' : ''}${oos.expectancy_r.toFixed(2)}R` : 'OOS: not run';
+
     return (
-      `${dir} *${sig.symbol} | ${sig.setupName} | ${sig.direction}*${sub}\n` +
-      `Entry: ₹${sig.entry.toFixed(2)} | Stop: ₹${sig.stopLoss.toFixed(2)} | Target: ₹${sig.target.toFixed(2)}\n` +
-      `RR: ${sig.riskReward.toFixed(1)}× | Shares: ${sig.size.shares} | Capital: ₹${sig.size.capitalRequired.toLocaleString('en-IN')}`
+      `${dir} ${sig.symbol} | ${sig.setupName} | ${sig.direction} | ${tierTag}${sub}\n` +
+      `Candle ${sig.asOf} · last close ${sig.entry.toFixed(2)}\n` +
+      `Stop ${sig.stopLoss.toFixed(2)} · Target ${sig.target.toFixed(2)} · RR ${sig.riskReward !== null ? sig.riskReward.toFixed(1) : 'N/A'}\n` +
+      `Size ${sig.size.shares} shares (capital ${sig.size.capitalRequired.toLocaleString('en-IN')}) at ${config.SWING_RISK_PCT_PER_TRADE}% risk\n` +
+      `Backtest ${isLine} · ${oosLine}\n` +
+      `Entry is the next open. Recheck RR at your fill price.`
     );
   }
 
-  _sendSignalReport(chatId, signals, asOf) {
-    if (signals.length === 0) {
+  _sendSignalReport(chatId, signals, asOf, hiddenCount = 0) {
+    if (signals.length === 0 && hiddenCount === 0) {
       this._bot.sendMessage(chatId,
-        `📊 *Swing Signals — ${asOf}*\n\nNo TRIGGERED signals found today.${footer()}`,
-        { parse_mode: 'Markdown' }
+        `Swing Signals — ${asOf}\n\nNo TRIGGERED signals found today.`
+      );
+      return;
+    }
+
+    if (signals.length === 0 && hiddenCount > 0) {
+      this._bot.sendMessage(chatId,
+        `Swing Signals — ${asOf}\n\nNo VALIDATED/UNPROVEN signals found today.\n${hiddenCount} signal(s) hidden: negative backtest. Send /smm all to see them.`
       );
       return;
     }
@@ -488,18 +574,57 @@ class TelegramNotifier {
     const { writeSignal } = require('../journal/swing-journal');
     signals.forEach(s => writeSignal(s));
 
-    const cards = signals.map(s => this._formatSignalCard(s)).join('\n\n');
-    this._bot.sendMessage(chatId,
-      `📊 *Swing Signals — ${asOf}*\n\n${cards}\n\n_${signals.length} signal(s) found_${footer()}`,
-      { parse_mode: 'Markdown' }
-    );
+    const cards = signals.map(s => this._formatSignalCard(s)).join('\n\n---\n\n');
+    let msg = `Swing Signals — ${asOf}\n\n${cards}\n\n${signals.length} signal(s) found`;
+    if (hiddenCount > 0) {
+      msg += `\n${hiddenCount} signal(s) hidden: negative backtest. Send /smm all to see them.`;
+    }
+    this._bot.sendMessage(chatId, msg);
+  }
+
+  _sendWhyReport(chatId, info) {
+    const { symbol, asOf, close, hat, results } = info;
+    const lines = [];
+
+    lines.push(`${symbol} · candle ${asOf} · close ${close.toFixed(2)}`);
+    lines.push(`Tide (weekly): ${hat.tide} · Wave (daily): ${hat.wave} · Hat: ${hat.hat}`);
+
+    for (const r of results) {
+      lines.push('');
+      const tierTag = r.tier === 'VALIDATED' ? '[VALIDATED]' :
+                      r.tier === 'NEGATIVE'  ? '[NEGATIVE]'  : '[UNPROVEN]';
+      const rrStr = r.riskReward !== null ? ` · RR ${r.riskReward.toFixed(1)}` : '';
+      const slStr = r.stopLoss  !== null ? ` · stop ${r.stopLoss.toFixed(2)}`  : '';
+      const tgtStr = r.target   !== null ? ` · target ${r.target.toFixed(2)}`  : '';
+      const blocked = r.blockedBy ? ` (blocked: ${r.blockedBy})` : '';
+      lines.push(`${r.setupName}`);
+      lines.push(`  ${r.direction}  ${r.state}${blocked}${slStr}${tgtStr}${rrStr}  ${tierTag}`);
+      for (const row of r.rows) {
+        const mark = row.status === 'PASS' ? '✓' : row.status === 'FAIL' ? '✗' :
+                     row.status === 'NA'   ? '-' : '?';
+        lines.push(`    ${mark} ${row.label}${row.detail ? ': ' + row.detail : ''}`);
+      }
+    }
+
+    // Send in chunks of <= 3500 characters
+    let chunk = '';
+    for (const line of lines) {
+      if (chunk.length + line.length + 1 > 3500) {
+        this._bot.sendMessage(chatId, chunk);
+        chunk = line + '\n';
+      } else {
+        chunk += line + '\n';
+      }
+    }
+    if (chunk.trim()) this._bot.sendMessage(chatId, chunk);
   }
 
   _onSwingScanCompleted(payload) {
     if (!this._bot) return;
-    const { signals, count } = payload;
+    const { signals, count, hiddenCount } = payload;
     if (!signals || count === 0) return;
-    this._sendSignalReport(this._authorizedId, signals, new Date().toISOString().slice(0, 10));
+    this._sendSignalReport(this._authorizedId, signals,
+      new Date().toISOString().slice(0, 10), hiddenCount || 0);
   }
 
   /**

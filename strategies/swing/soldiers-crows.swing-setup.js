@@ -16,7 +16,7 @@ class SoldiersCrowsSetup extends BaseSwingSetup {
   get name()      { return 'Soldiers / Crows Retest'; }
   get sourceRef() { return 'PAPA #3/#4'; }
 
-  evaluate({ daily, features, i, direction }) {
+  _evaluate({ daily, features, i, direction }) {
     if (i < 5) return this._result(direction, { state: 'NONE' });
 
     const rows = [];

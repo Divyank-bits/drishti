@@ -25,4 +25,30 @@ function computeSize(entry, stopLoss, direction) {
   return { shares, capitalRequired, riskRupees, oneR };
 }
 
-module.exports = { computeSize };
+/**
+ * Classify a setup's backtest evidence into a tier.
+ *
+ * VALIDATED  — both IS and OOS rows exist, neither is low_sample, both have expectancy_r > 0
+ * NEGATIVE   — IS or OOS row exists, is not low_sample, and has expectancy_r <= 0
+ * UNPROVEN   — anything else (no rows, low sample, OOS not run yet)
+ *
+ * @param {{ IS: object|null, OOS: object|null }} stats
+ * @returns {'VALIDATED'|'NEGATIVE'|'UNPROVEN'}
+ */
+function tierFor(stats) {
+  const { IS, OOS } = stats;
+
+  if ((IS  && !IS.low_sample  && IS.expectancy_r  <= 0) ||
+      (OOS && !OOS.low_sample && OOS.expectancy_r <= 0)) {
+    return 'NEGATIVE';
+  }
+
+  if (IS && OOS && !IS.low_sample && !OOS.low_sample &&
+      IS.expectancy_r > 0 && OOS.expectancy_r > 0) {
+    return 'VALIDATED';
+  }
+
+  return 'UNPROVEN';
+}
+
+module.exports = { computeSize, tierFor };

@@ -394,9 +394,29 @@ function readOpenSwingTrades() {
   return selectOpenSwingTrades.all();
 }
 
+const getSetupStatsSample = db.prepare(`
+  SELECT * FROM setup_stats
+  WHERE setup_id=? AND direction=? AND exit_mode=? AND sample=?
+`);
+
+/**
+ * Returns IS and OOS setup_stats rows for a given setup/direction/exitMode combination.
+ * @param {string} setupId
+ * @param {string} direction  - 'LONG' | 'SHORT'
+ * @param {string} exitMode   - e.g. 'TARGET_SL'
+ * @returns {{ IS: object|null, OOS: object|null }}
+ */
+function readSetupStats(setupId, direction, exitMode) {
+  return {
+    IS:  getSetupStatsSample.get(setupId, direction, exitMode, 'IS')  || null,
+    OOS: getSetupStatsSample.get(setupId, direction, exitMode, 'OOS') || null,
+  };
+}
+
 module.exports = {
   db,
   writeTrade, writeSnapshot, writeScanResult, writeDaily, readDailyCandles, writeSetupStats,
+  readSetupStats,
   writeSwingTrade, closeSwingTrade, readOpenSwingTrades,
   writeBhavcopyRow, writeBhavcopyBatch, writeBtTrade, getOptionPrice, getOptionSeries,
 };

@@ -16,7 +16,7 @@ class FakeBreakoutSetup extends BaseSwingSetup {
   get name()      { return 'Fake Breakout / Fake Breakdown'; }
   get sourceRef() { return 'PAPA #12/#13'; }
 
-  evaluate({ daily, features, i, direction }) {
+  _evaluate({ daily, features, i, direction }) {
     if (i < 3) return this._result(direction, { state: 'NONE' });
 
     const rows = [];

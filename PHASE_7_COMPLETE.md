@@ -86,7 +86,7 @@ node swing-backtest.js [--setup <id>] [--symbols A,B,C] [--from YYYY-MM-DD] [--t
 npm run test:phase7
   Phase 7 Candles:    64 passed,  0 failed
   Phase 7 Analysis:   56 passed,  0 failed
-  Setup tests:       127 passed,  0 failed
+  Setup tests:       136 passed,  0 failed
   Backtester tests:   18 passed,  0 failed
   Lookahead tests:    78 passed,  0 failed
                      ─────────────────────
@@ -134,15 +134,15 @@ All `[assumption]` defaults from PHASE_7_TODOS.md were kept as-is. No thresholds
 
 ## Undefined Terms (NA rows)
 
-The following course terms appear as `status: 'NA'` in the setup rows, as they are not defined in the available course material:
+The following course terms appear as `status: 'NA'` in the setup rows. **Their meanings are not given in the course material.** The expansions listed below are placeholders only — do not rely on them.
 
-| Term | Setup | Phase Available |
-|------|-------|----------------|
-| Ungli setup | smm-checklist | Phase 8, after open question 2 |
-| BKT (Breakout) | fake-breakout, mother-candle | Phase 8, after open question 2 |
-| BKP (Breakdown Point) | mother-candle | Phase 8, after open question 2 |
-| BBC (BB channel) | counter-attack | Phase 8, after open question 2 |
-| BBNC | — | Phase 8, after open question 2 |
+| Term | Used in setup | Note |
+|------|--------------|------|
+| Ungli | smm-checklist | Meaning not given in course material |
+| BKT | fake-breakout, mother-candle | Meaning not given in course material |
+| BKP | mother-candle | Meaning not given in course material |
+| BBC | counter-attack | Meaning not given in course material |
+| BBNC | — | Meaning not given in course material |
 
 ---
 
@@ -171,6 +171,21 @@ LOW_SAMPLE setups require more data or a longer history period before drawing co
 - **Checkpoint A**: Confirmed — analysis output reviewed before setups were built.
 - **Checkpoint B**: Confirmed by user — IS report reviewed, pattern-name bug fixed (camelCase → kebab-case in PRIORITY list), re-ran IS, results look plausible.
 - **Out-of-sample run**: Run `node swing-backtest.js --sample BOTH` to touch OOS data for the first time (once only, per spec).
+
+---
+
+## Phase 8.1 Corrections
+
+Bugs found in review of Phase 7/8 commit `f4bdaa7` and fixed in Phase 8.1:
+
+| # | Problem | Fix |
+|---|---------|-----|
+| A | `result.riskReward` was always a garbage value (~25 billion) because `riskReward(null, stop, target)` used `stop ± 1e-9` as a fake entry. | Template method `evaluate()` now stamps RR using `daily[i].close` after calling `_evaluate()`. `riskReward(null, …)` returns `null`. |
+| B | `result.asOf` was always `null`. | Template method now stamps `asOf = daily[i].date`. |
+| C | Scanner sorted signals by RR (meaningless garbage values) and never read `setup_stats`. | Scanner now attaches `stats` and `tier` (VALIDATED / UNPROVEN / NEGATIVE) and sorts by tier then RR. |
+| D | Sandwich alternating run only had to *start* within the last 10 bars — it could end several bars before the breakout candle. | Walk backward from `i − 1` while colours alternate; run must end at exactly `i − 1` (PAPA #7). |
+
+**Sandwich before/after trade counts:** No daily candle data is loaded on this machine, so a re-run of the in-sample backtest is not yet possible. Load candle data with `npm run swing:sync` and run `npm run swing:backtest` to get updated numbers. The `setup_stats` table has no existing OOS rows, so the first OOS run after data is loaded will be a clean held-out test.
 
 ---
 

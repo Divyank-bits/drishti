@@ -28,8 +28,8 @@ Each phase is only started after the user explicitly confirms the previous phase
 | **5** | Deep scan / watchlist — multi-symbol scanner, ranked watchlist, `/scan` Telegram command | ✅ COMPLETE |
 | **6** | Equity directional scan — pattern detection (5 named patterns), VWAP, confluence scoring, `/scan RELIANCE` | ✅ COMPLETE |
 | **7** | Swing setup engine + setup backtester — daily candle store, analysis library, 6 swing setups, backtester + report | 🔜 NEXT |
-| **8** | Evening scanner, `/smm` command, risk module, journal | 🔜 |
-| **9** | Options backtesting + analytics (optional) — SQLite, NSE Bhavcopy, candle replay, performance report | 🔜 |
+| **8** | Evening scanner, `/smm` command, risk module, journal | ✅ COMPLETE |
+| **9** | Options backtesting + analytics (optional) — SQLite, NSE Bhavcopy, candle replay, performance report | ✅ COMPLETE |
 
 **Do not implement code from a future phase while building the current one.**
 
@@ -351,6 +351,11 @@ All async operations must use `try/catch` with meaningful messages:
 | `/resume` | Resume entries |
 | `/squareoff` | Manually trigger square-off |
 | `/scan [SYMBOL]` | Trigger deep scan (Phase 5) |
+| `/smm [SYMBOL]` | Evening swing scan (full universe or one symbol); hides NEGATIVE-tier signals |
+| `/smm all [SYMBOL]` | Same scan, includes NEGATIVE-tier signals |
+| `/smm why SYMBOL [SETUP_ID]` | Full checklist read-out for a symbol (all setups × both directions) |
+| `/smm enter SYMBOL SETUP_ID LONG\|SHORT [PRICE]` | Journal a swing trade entry |
+| `/smm close SYMBOL` | Journal a swing trade exit |
 
 Trade approval messages have a **3-minute timeout** — no response = auto-reject.
 Every message footer shows current `INTELLIGENCE_MODE`.

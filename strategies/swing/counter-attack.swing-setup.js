@@ -15,7 +15,7 @@ class CounterAttackSetup extends BaseSwingSetup {
   get name()      { return 'Counter Attack'; }
   get sourceRef() { return 'PAPA #5/#6'; }
 
-  evaluate({ daily, features, i, direction }) {
+  _evaluate({ daily, features, i, direction }) {
     if (i < 2) return this._result(direction, { state: 'NONE' });
 
     const rows = [];
