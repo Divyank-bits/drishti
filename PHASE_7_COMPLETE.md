@@ -30,7 +30,9 @@ A fully offline swing analysis engine for NSE daily equities. No Telegram, no sc
 | `analysis/divergence.js` | Regular bullish/bearish divergence |
 | `analysis/fibonacci.js` | Fibonacci retracement of last swing leg |
 | `analysis/features.js` | `buildFeatures`, `tideAt` |
-| `data/daily-candles.js` | `sync`, `get`, `toWeekly` |
+| `data/daily-candles.js` | `sync`, `get`, `toWeekly` — Yahoo Finance primary, Dhan fallback |
+| `data/cm-bhavcopy.js` | `syncSymbols` — NSE CM bhavcopy + indices fetcher (free, no API key) |
+| `sync-daily.js` | CLI: incremental daily candle sync via NSE CM Bhavcopy |
 | `strategies/swing/base.swing-setup.js` | Abstract base + `hatAt`, `targetFor`, `riskReward`, `naRow` |
 | `strategies/swing/registry.js` | Auto-discovers and validates setup plugins |
 | `strategies/swing/smm-checklist.swing-setup.js` | SMM Decision Check List |
@@ -51,7 +53,8 @@ A fully offline swing analysis engine for NSE daily equities. No Telegram, no sc
 ### Modified files
 | File | Change |
 |------|--------|
-| `CLAUDE.md` | Updated build order table, added Phase 7 folder structure |
+| `CLAUDE.md` | Updated build order table, added Phase 7 folder structure, added daily:sync commands |
+| `package.json` | Added `daily:sync` npm script |
 | `.gitignore` | Added `drishti.db*`, `backtest-results/` |
 | `config.js` | Added full `SWING_*` section |
 | `core/events.js` | Added `SWING_BACKTEST_STARTED`, `SWING_BACKTEST_COMPLETED` |
@@ -67,7 +70,13 @@ A fully offline swing analysis engine for NSE daily equities. No Telegram, no sc
 ## How to Run
 
 ```bash
-# Sync daily candles (requires network)
+# Sync daily candles — NSE CM Bhavcopy (free, recommended)
+npm run daily:sync                                         # NIFTY, RELIANCE, HDFCBANK, ASIANPAINT
+node sync-daily.js --symbols NIFTY,RELIANCE,TCS            # custom symbols
+node sync-daily.js --symbols NIFTY --from 2021-01-01       # custom date range
+# Incremental: re-running only fetches missing dates
+
+# Sync daily candles — Yahoo Finance / Dhan fallback (original, less reliable)
 npm run swing:sync
 
 # Run in-sample backtest
@@ -186,6 +195,57 @@ Bugs found in review of Phase 7/8 commit `f4bdaa7` and fixed in Phase 8.1:
 | D | Sandwich alternating run only had to *start* within the last 10 bars — it could end several bars before the breakout candle. | Walk backward from `i − 1` while colours alternate; run must end at exactly `i − 1` (PAPA #7). |
 
 **Sandwich before/after trade counts:** No daily candle data is loaded on this machine, so a re-run of the in-sample backtest is not yet possible. Load candle data with `npm run swing:sync` and run `npm run swing:backtest` to get updated numbers. The `setup_stats` table has no existing OOS rows, so the first OOS run after data is loaded will be a clean held-out test.
+
+---
+
+## Reversal Confluence Report System (post-Phase 7 additions)
+
+A web dashboard built on top of the Phase 7 analysis library.
+Full reference: **[REVERSAL_CONFLUENCE.md](REVERSAL_CONFLUENCE.md)**
+
+### New files added
+
+| File | Purpose |
+|------|---------|
+| `analysis/reversal-confluence.js` | 14-signal confluence scorer (0–100) for BOTH bull and bear directions |
+| `report-server.js` | Express server at localhost:3000 — Live Scan, Backtest (3 TFs), Sync UI |
+| `scan-reversal.js` | CLI scan entry point |
+
+### Scoring summary
+
+14 signals across 5 tiers. Weights designed so a perfect 7-signal setup scores ~95-100.
+
+| Tier | Signals | Max pts |
+|------|---------|---------|
+| 1 — Trend context | Tide (+20/−25), Wave (+15/−12) | 35 |
+| 2 — Momentum | RSI divergence (18), Stoch divergence (12) | 30 |
+| 3 — Price location | Pivot S/R (10–18 by touches), Dynamic S/R (6) | 24 |
+| 4 — Entry trigger | Candlestick (4–15), EMA5 PCO/NCO (10), Fibonacci (10) | 35 |
+| 5 — Confirmation | Volume (5–10), BB extreme (6), Body (4–8), RSI extreme (4), ADX (±6) | 34 |
+
+Gate: **≥ 2 positive signals must fire** or score = 0.
+Grades: HIGH ≥ 65 · MODERATE ≥ 45 · LOW < 45.
+
+### Hit rate methodology
+
+```
+Signal fires at bar i (score ≥ 45)
+Look forward N bars: Weekly=5 days, Monthly=4 weeks, Yearly=3 months
+Correct if: BULL → price moves ≥ +1% · BEAR → price moves ≤ −1%
+Hit rate = correct / signals_with_known_outcome × 100
+```
+
+Baseline (random) for ≥1% threshold: ~35–40%. HIGH-grade signals targeting > 50%.
+
+### Config changes
+
+| Setting | Old | New |
+|---------|-----|-----|
+| Major level threshold | ≥ 2 touches | ≥ 3 touches |
+| `SIGNAL_THRESHOLD` | 50 | 45 |
+| HIGH grade | ≥ 70 | ≥ 65 |
+| MODERATE grade | ≥ 50 | ≥ 45 |
+| Level lookback | 250 (all TFs) | Daily 250, Weekly 78, Monthly 48 |
 
 ---
 

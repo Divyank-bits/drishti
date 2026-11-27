@@ -71,8 +71,7 @@ function pivotsKnownAt(pivots, i) {
  * @returns {{ supports: Array, resistances: Array }}
  *   Each element: { price: number, touches: number, major: boolean }
  */
-function levelsAt(candles, pivots, i) {
-  const lookback   = config.SWING_LEVEL_LOOKBACK;
+function levelsAt(candles, pivots, i, lookback = config.SWING_LEVEL_LOOKBACK) {
   const clusterPct = config.SWING_LEVEL_CLUSTER_PCT / 100;
   const currentClose = candles[i].close;
 
@@ -105,9 +104,9 @@ function levelsAt(candles, pivots, i) {
       if (!merged) levels.push({ price, touches: 1, major: false });
     }
 
-    // Tag major levels
+    // Tag major levels: 3+ touches, or structural extreme (highest high / lowest low)
     for (const lv of levels) {
-      lv.major = lv.touches >= 2 ||
+      lv.major = lv.touches >= 3 ||
         majorExtremes.some(e => Math.abs(lv.price - e) / e <= clusterPct);
     }
 
@@ -125,6 +124,57 @@ function levelsAt(candles, pivots, i) {
     knownLows.map(p => p.price),
     [minLow]
   ).filter(lv => lv.price < currentClose);
+
+  return { supports, resistances };
+}
+
+// ── Dynamic S/R levels (BB + EMA50) ──────────────────────────────────────────
+
+/**
+ * Returns dynamic support/resistance levels derived from Bollinger Bands and EMA50.
+ *
+ * Rules:
+ *   BB upper band  → always resistance
+ *   BB lower band  → always support
+ *   BB middle (20-SMA) → support when price is above it; resistance when below
+ *   EMA50          → support when price is above it; resistance when below
+ *
+ * Each level carries:
+ *   { price, source, major }
+ *   source: 'bb-upper' | 'bb-lower' | 'bb-mid' | 'ema50'
+ *   major: true for all dynamic levels
+ *
+ * Uses BB(20,2) from features (bb2Upper / bb2Middle / bb2Lower).
+ *
+ * @param {Array}  candles
+ * @param {object} features — from buildFeatures()
+ * @param {number} i
+ * @returns {{ supports: Array, resistances: Array }}
+ */
+function dynamicLevelsAt(candles, features, i) {
+  const close       = candles[i].close;
+  const supports    = [];
+  const resistances = [];
+
+  const bbUpper = features.bb2Upper  ? features.bb2Upper[i]  : null;
+  const bbMid   = features.bb2Middle ? features.bb2Middle[i] : null;
+  const bbLower = features.bb2Lower  ? features.bb2Lower[i]  : null;
+  const ema50   = features.ema50     ? features.ema50[i]     : null;
+
+  // BB upper → always resistance; BB lower → always support
+  if (bbUpper != null && bbUpper > 0) resistances.push({ price: bbUpper, source: 'bb-upper', major: true });
+  if (bbLower != null && bbLower > 0) supports.push(   { price: bbLower, source: 'bb-lower', major: true });
+
+  // BB middle and EMA50: role flips based on whether price is above or below
+  for (const [price, source] of [[bbMid, 'bb-mid'], [ema50, 'ema50']]) {
+    if (price == null || price <= 0) continue;
+    if (price < close) supports.push(   { price, source, major: true });
+    else               resistances.push({ price, source, major: true });
+  }
+
+  // Sort each list closest-first
+  supports.sort(   (a, b) => Math.abs(a.price - close) - Math.abs(b.price - close));
+  resistances.sort((a, b) => Math.abs(a.price - close) - Math.abs(b.price - close));
 
   return { supports, resistances };
 }
@@ -154,4 +204,4 @@ function trendAt(features, i) {
   return 'SIDEWAYS';
 }
 
-module.exports = { findPivots, pivotsKnownAt, levelsAt, trendAt };
+module.exports = { findPivots, pivotsKnownAt, levelsAt, dynamicLevelsAt, trendAt };

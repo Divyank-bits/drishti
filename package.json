@@ -20,7 +20,10 @@
     "options:backtest": "node options-backtest.js",
     "swing:sync": "node -e \"const dc = require('./data/daily-candles'); const cfg = require('./config'); (async () => { for (const sym of cfg.SWING_UNIVERSE) { const n = await dc.sync(sym); console.log(sym + ': ' + n + ' rows'); } })()\"",
     "swing:backtest": "node swing-backtest.js --sample IS",
-    "scrip:fetch": "node scripts/fetch-dhan-scrip-ids.js"
+    "scrip:fetch": "node scripts/fetch-dhan-scrip-ids.js",
+    "daily:sync": "node sync-daily.js --symbols NIFTY,RELIANCE,HDFCBANK,ASIANPAINT",
+    "reversal:scan": "node scan-reversal.js --symbols NIFTY,RELIANCE,HDFCBANK,ASIANPAINT",
+    "reports": "node report-server.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.24.0",

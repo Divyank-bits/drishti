@@ -316,4 +316,90 @@ function toWeekly(daily) {
   return weeks;
 }
 
-module.exports = { sync, get, toWeekly };
+/**
+ * Aggregates daily candles into calendar-month candles.
+ * Open = first open, High = highest high, Low = lowest low,
+ * Close = last close, Volume = sum.
+ * The current (incomplete) month is marked partial: true.
+ *
+ * @param {Array<{date: string, open, high, low, close, volume}>} daily
+ * @returns {Array<{monthKey: string, open, high, low, close, volume, partial: boolean}>}
+ */
+function toMonthly(daily) {
+  if (!daily || daily.length === 0) return [];
+
+  const buckets = new Map();
+  for (const c of daily) {
+    const key = c.date.slice(0, 7); // YYYY-MM
+    if (!buckets.has(key)) {
+      buckets.set(key, { monthKey: key, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume, _count: 1 });
+    } else {
+      const b = buckets.get(key);
+      if (c.high > b.high) b.high = c.high;
+      if (c.low  < b.low)  b.low  = c.low;
+      b.close   = c.close;
+      b.volume += c.volume;
+      b._count++;
+    }
+  }
+
+  const months = Array.from(buckets.values()).sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+
+  if (months.length > 1) {
+    const counts     = months.slice(0, -1).map(m => m._count).sort((a, b) => a - b);
+    const medianCount = counts[Math.floor(counts.length / 2)];
+    const last        = months[months.length - 1];
+    last.partial      = last._count < medianCount;
+    months.slice(0, -1).forEach(m => { m.partial = false; });
+  } else if (months.length === 1) {
+    months[0].partial = false;
+  }
+
+  for (const m of months) delete m._count;
+  return months;
+}
+
+/**
+ * Aggregates daily candles into calendar-year candles.
+ * Open = first open, High = highest high, Low = lowest low,
+ * Close = last close, Volume = sum.
+ * The current (incomplete) year is marked partial: true.
+ *
+ * @param {Array<{date: string, open, high, low, close, volume}>} daily
+ * @returns {Array<{yearKey: string, open, high, low, close, volume, partial: boolean}>}
+ */
+function toYearly(daily) {
+  if (!daily || daily.length === 0) return [];
+
+  const buckets = new Map();
+  for (const c of daily) {
+    const key = c.date.slice(0, 4); // YYYY
+    if (!buckets.has(key)) {
+      buckets.set(key, { yearKey: key, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume, _count: 1 });
+    } else {
+      const b = buckets.get(key);
+      if (c.high > b.high) b.high = c.high;
+      if (c.low  < b.low)  b.low  = c.low;
+      b.close   = c.close;
+      b.volume += c.volume;
+      b._count++;
+    }
+  }
+
+  const years = Array.from(buckets.values()).sort((a, b) => a.yearKey.localeCompare(b.yearKey));
+
+  if (years.length > 1) {
+    const counts      = years.slice(0, -1).map(y => y._count).sort((a, b) => a - b);
+    const medianCount = counts[Math.floor(counts.length / 2)];
+    const last        = years[years.length - 1];
+    last.partial      = last._count < medianCount;
+    years.slice(0, -1).forEach(y => { y.partial = false; });
+  } else if (years.length === 1) {
+    years[0].partial = false;
+  }
+
+  for (const y of years) delete y._count;
+  return years;
+}
+
+module.exports = { sync, get, toWeekly, toMonthly, toYearly };

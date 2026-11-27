@@ -105,7 +105,8 @@ holidays.json           ← NSE market holidays list
   features.js                  ← buildFeatures(daily) → all series, index-aligned
 
 /data
-  daily-candles.js             ← Phase 7: daily OHLCV fetch + SQLite cache + weekly aggregation
+  daily-candles.js             ← Phase 7: daily OHLCV fetch (Yahoo/Dhan fallback) + SQLite cache + weekly aggregation
+  cm-bhavcopy.js               ← NSE CM equity bhavcopy + NSE indices fetcher (free, no API key)
 
 /strategies/swing              ← Phase 7: swing setups (separate from /strategies/equity)
   base.swing-setup.js
@@ -122,6 +123,7 @@ holidays.json           ← NSE market holidays list
   swing-report.js              ← Phase 7: metrics + console report + setup_stats writer
 
 swing-backtest.js              ← Phase 7: CLI entry point
+sync-daily.js                  ← CLI: sync daily candles from NSE CM Bhavcopy (free, incremental)
 /tests/fixtures/swing          ← hand-built candle fixtures (JSON)
 
 /backtest                      ← Phase 9: candle replayer, options replayer, runner, report
@@ -146,9 +148,17 @@ npm run test:phase4          # 3 test files: strategies (76), allocator (28), in
 npm run test:phase5          # Phase 5 (once built)
 npm run test:phase6          # Phase 6 integration tests
 npm run test:phase7          # Phase 7 (once built)
-npm run swing:sync           # Phase 7: sync daily candles for SWING_UNIVERSE
+npm run swing:sync           # Phase 7: sync daily candles for SWING_UNIVERSE (Yahoo/Dhan)
 npm run swing:backtest       # Phase 7: run in-sample backtest
 node swing-backtest.js --sample IS   # Phase 7: CLI backtest entry point
+
+# Daily candle sync (NSE CM Bhavcopy — free, no API key, incremental)
+npm run daily:sync                                        # NIFTY, RELIANCE, HDFCBANK, ASIANPAINT (5yr)
+node sync-daily.js --symbols NIFTY,RELIANCE               # custom symbol list
+node sync-daily.js --symbols NIFTY --from 2021-01-01      # custom date range
+# Supported index symbols : NIFTY, BANKNIFTY, FINNIFTY, NIFTYIT, MIDCAP
+# Equity symbols          : any valid NSE symbol (RELIANCE, HDFCBANK, ASIANPAINT, TCS, ...)
+# Weekly candles are derived on-the-fly via toWeekly() — not stored separately
 
 # Ad-hoc tests
 node tests/test-nse.js             # verify NSE data source connectivity
