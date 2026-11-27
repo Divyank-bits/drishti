@@ -21,8 +21,7 @@ const path        = require('path');
 
 const { get } = require('./data/daily-candles');
 const { buildFeatures }       = require('./analysis/features');
-const { reversalConfluence }  = require('./analysis/reversal-confluence');
-const { TF_CONFIG, buildTideGetter, scoreBar: runnerScoreBar, backtestSeries } = require('./analysis/reversal-runner');
+const { TF_CONFIG, buildTideGetter, scoreBarFull, backtestSeries } = require('./analysis/reversal-runner');
 
 // ── NIFTY 50 universe grouped by sector ──────────────────────────────────────
 // Source: NSE NIFTY 50 constituents (Dec 2025)
@@ -354,22 +353,22 @@ app.get('/', (req, res) => {
       continue;
     }
     const features  = buildFeatures(candles);
-    const getTide   = buildTideGetter(candles, TF_CONFIG.weekly);  // live scan = weekly trade view
+    const getTide   = buildTideGetter(candles, TF_CONFIG.weekly);
+    const ctx       = { candles, features, getTide, cfg: TF_CONFIG.weekly };
     const i         = candles.length - 1;
-    const tideTrend = getTide(candles[i]);
-    const r         = reversalConfluence(candles, features, i, { tideTrend, levelLookback: TF_CONFIG.weekly.levelLookback });
+    const r         = scoreBarFull(ctx, i);
     const close     = candles[i].close;
     const date      = candles[i].date;
+    const tideTrend = r.tideTrend;
 
     // Determine dominant signal direction for card styling
-    const domScore = Math.max(r.bullish.score, r.bearish.score);
-    const domDir   = r.bullish.score >= r.bearish.score ? 'bull' : 'bear';
+    const domScore = Math.max(r.bull.score, r.bear.score);
+    const domDir   = r.bull.score >= r.bear.score ? 'bull' : 'bear';
     const cardCls  = domScore >= 65 ? (domDir === 'bull' ? 'bull' : 'bear')
                    : domScore >= 45 ? 'mod' : '';
-    // Find stock name from NIFTY50_SECTORS
     const stockInfo = ALL_NIFTY50.find(x => x.sym === sym) || NIFTY_INDICES.find(x => x.sym === sym);
     const stockName  = stockInfo ? stockInfo.name : sym;
-    const topSigs   = [...r.bullish.signals, ...r.bearish.signals].filter(s => s.fired).map(s => s.id).slice(0,4).join(', ') || '—';
+    const topSigs   = [...r.bull.signals, ...r.bear.signals].filter(s => s.fired).map(s => s.id).slice(0,4).join(', ') || '—';
 
     rows.push(`<a href="/backtest?symbol=${sym}" class="stock-card ${cardCls}" style="text-decoration:none;color:inherit;">
       <div class="sc-header">
@@ -383,8 +382,8 @@ app.get('/', (req, res) => {
         </div>
       </div>
       <div class="sc-scores">
-        <span class="badge ${gradeClass(r.bullish.grade,'bull')}" title="Bullish score">↑ ${r.bullish.score}</span>
-        <span class="badge ${gradeClass(r.bearish.grade,'bear')}" title="Bearish score">↓ ${r.bearish.score}</span>
+        <span class="badge ${gradeClass(r.bull.grade,'bull')}" title="Bullish score">↑ ${r.bull.score}</span>
+        <span class="badge ${gradeClass(r.bear.grade,'bear')}" title="Bearish score">↓ ${r.bear.score}</span>
       </div>
       <div class="sc-sigs">${topSigs}</div>
       <div style="font-size:9.5px;color:#94a3b8;margin-top:4px;">Tide: ${tideTrend === 'UP' ? '↑ UP' : tideTrend === 'DOWN' ? '↓ DOWN' : tideTrend === 'SIDEWAYS' ? '→ SIDE' : 'n/a'}</div>
@@ -394,18 +393,18 @@ app.get('/', (req, res) => {
       <summary style="padding:11px 16px;background:#f9fafb;font-weight:600;font-size:14px;display:flex;justify-content:space-between;">
         <span>${sym} <span style="font-weight:400;color:#6b7280;font-size:12px;">· ${date} · ₹${close.toLocaleString('en-IN',{maximumFractionDigits:2})}</span></span>
         <span>
-          <span class="badge ${gradeClass(r.bullish.grade,'bull')}">🔺 ${r.bullish.score}</span>
-          <span class="badge ${gradeClass(r.bearish.grade,'bear')}" style="margin-left:4px;">🔻 ${r.bearish.score}</span>
+          <span class="badge ${gradeClass(r.bull.grade,'bull')}">🔺 ${r.bull.score}</span>
+          <span class="badge ${gradeClass(r.bear.grade,'bear')}" style="margin-left:4px;">🔻 ${r.bear.score}</span>
         </span>
       </summary>
       <div style="padding:16px;display:flex;gap:24px;flex-wrap:wrap;">
         <div style="flex:1;min-width:260px;">
-          <div style="font-weight:600;color:#15803d;margin-bottom:6px;">🔺 Bullish Reversal — ${r.bullish.score}/100</div>
-          <table class="sig-tbl"><tbody>${sigRows(r.bullish.signals)}</tbody></table>
+          <div style="font-weight:600;color:#15803d;margin-bottom:6px;">🔺 Bullish Reversal — ${r.bull.score}/100</div>
+          <table class="sig-tbl"><tbody>${sigRows(r.bull.signals)}</tbody></table>
         </div>
         <div style="flex:1;min-width:260px;">
-          <div style="font-weight:600;color:#dc2626;margin-bottom:6px;">🔻 Bearish Reversal — ${r.bearish.score}/100</div>
-          <table class="sig-tbl"><tbody>${sigRows(r.bearish.signals)}</tbody></table>
+          <div style="font-weight:600;color:#dc2626;margin-bottom:6px;">🔻 Bearish Reversal — ${r.bear.score}/100</div>
+          <table class="sig-tbl"><tbody>${sigRows(r.bear.signals)}</tbody></table>
         </div>
       </div>
     </details>`);

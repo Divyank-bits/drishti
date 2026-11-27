@@ -9,6 +9,7 @@
  *   Block 4  — divergence age limit and cancellation
  *   Block 5  — backtest base rate, deduplication, buckets
  *   Block 6  — R:R floor, grade cut-offs
+ *   Block 7  — poolBacktests: correct base rate, Wilson CI, verdicts
  */
 
 'use strict';
@@ -328,6 +329,108 @@ console.log('\nBlock 6 — Grade cut-offs and R:R floor');
   else assert(r.bullish.grade === 'LOW', `score=${r.bullish.score} <45 → grade=LOW`);
 
   assert(REVERSAL_MODEL_VERSION === '10.0', `REVERSAL_MODEL_VERSION is '10.0' (got '${REVERSAL_MODEL_VERSION}')`);
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Block 7 — poolBacktests: correct base rate, Wilson CI, verdicts
+// ══════════════════════════════════════════════════════════════════════════════
+{
+  console.log('\nBlock 7 — poolBacktests: correct base rate, Wilson CI, verdicts');
+  const { backtestSeries, poolBacktests } = require('../analysis/reversal-runner');
+
+  // Build a falling 600-bar daily series: each close 0.3% lower than the previous
+  // 600 bars: oosStart≈420, tideStartBar≈250 → IS window [250,420) has 170 bars
+  // 0.997^5 ≈ 0.985 → each 5-day window drops ~1.5% → bear base rate ≈ 100%
+  const n = 600;
+  const start = 10000;
+  const fallingDaily = Array.from({ length: n }, (_, i) => {
+    const c = start * Math.pow(0.997, i);
+    return {
+      open: c * 1.001, high: c * 1.005, low: c * 0.995, close: c, volume: 10000 + i,
+      date: new Date(2019, 0, 1 + i).toISOString().slice(0, 10),
+    };
+  });
+
+  // Run IS backtest on the falling series
+  const r1 = backtestSeries(fallingDaily, 'weekly', { sample: 'IS' });
+  assert(!r1.error, 'backtestSeries runs without error on falling series');
+
+  // Bear base rate > bull base rate on a falling series
+  const baseBearR = r1.baseBars > 0 ? r1.baseBearHits / r1.baseBars : 0;
+  const baseBullR = r1.baseBars > 0 ? r1.baseBullHits / r1.baseBars : 0;
+  assert(baseBearR > baseBullR, `falling series: bear base rate (${(baseBearR*100).toFixed(1)}%) > bull base rate (${(baseBullR*100).toFixed(1)}%)`);
+
+  // baseBullHits + baseBearHits need not equal baseBars (a bar can move in both directions? no —
+  // actually a bar can only move one direction. But pct moves can be both > 1% and < -1%? No —
+  // it's a single forward close. So baseBullHits + baseBearHits <= baseBars.
+  assert(r1.baseBullHits + r1.baseBearHits <= r1.baseBars, 'baseBullHits + baseBearHits ≤ baseBars');
+
+  // Build a second series (flat, same length) for pooling
+  const flatDaily = Array.from({ length: n }, (_, i) => {
+    const c = 10000 + Math.sin(i * 0.1) * 50; // oscillates ±50
+    return {
+      open: c - 5, high: c + 20, low: c - 20, close: c, volume: 5000,
+      date: new Date(2019, 0, 1 + i).toISOString().slice(0, 10),
+    };
+  });
+  const r2 = backtestSeries(flatDaily, 'weekly', { sample: 'IS' });
+  assert(!r2.error, 'backtestSeries runs without error on flat series');
+
+  // Pool the two results
+  const pooled = poolBacktests([r1, r2]);
+
+  // Pooled base rate = ΣbaseBullHits / ΣbaseBars (not from signal bars)
+  const expectedBaseRateBull = (r1.baseBullHits + r2.baseBullHits) / (r1.baseBars + r2.baseBars);
+  assert(
+    Math.abs((pooled.baseRateBull || 0) - expectedBaseRateBull) < 0.0001,
+    `pooled baseRateBull = Σbull hits / Σbars (expected ${(expectedBaseRateBull*100).toFixed(2)}%)`
+  );
+
+  // Wilson CI is present
+  assert(pooled.bull.hitCI !== null || pooled.bull.signals === 0, 'bull.hitCI present (or no signals)');
+  assert(pooled.bear.hitCI !== null || pooled.bear.signals === 0, 'bear.hitCI present (or no signals)');
+
+  // Wilson CI: known case — 50 hits out of 100 → ~95% CI contains 0.5
+  // wilsonCI is not exported but we can verify via poolBacktests with synthetic results
+  // Construct a synthetic result object with controlled signals and base counts
+  const syntheticSignals = Array.from({ length: 100 }, (_, i) => ({
+    dir: 'BULL', score: 55, pctMove: i < 50 ? 2.0 : -0.5, correct: i < 50, barIndex: i,
+    close: 100, label: `2021-01-${String(i+1).padStart(2,'0')}`,
+  }));
+  const synthResult = {
+    baseBars: 200, baseBullHits: 70, baseBearHits: 60,
+    signals: syntheticSignals,
+  };
+  const sp = poolBacktests([synthResult]);
+  // Hit rate = 50/100 = 0.5, base rate = 70/200 = 0.35, edge = 0.15
+  assert(Math.abs(sp.bull.hitRate - 0.5) < 0.001, `synthetic hit rate = 0.50 (got ${sp.bull.hitRate?.toFixed(3)})`);
+  assert(Math.abs(sp.baseRateBull - 0.35) < 0.001, `synthetic bull base rate = 0.35 (got ${sp.baseRateBull?.toFixed(3)})`);
+  assert(Math.abs(sp.bull.edge - 0.15) < 0.001, `synthetic edge = 0.15 (got ${sp.bull.edge?.toFixed(3)})`);
+  // Wilson 95% CI for 50/100: lower ≈ 0.405, upper ≈ 0.595
+  assert(sp.bull.hitCI && sp.bull.hitCI.lower > 0.38 && sp.bull.hitCI.lower < 0.42, `Wilson lower ≈ 0.40 (got ${sp.bull.hitCI?.lower.toFixed(3)})`);
+  assert(sp.bull.hitCI && sp.bull.hitCI.upper > 0.57 && sp.bull.hitCI.upper < 0.62, `Wilson upper ≈ 0.60 (got ${sp.bull.hitCI?.upper.toFixed(3)})`);
+  // Edge CI lower > 0 when edge is clearly positive
+  assert(sp.bull.edgeCI && sp.bull.edgeCI.lower > 0, `edge CI lower > 0 when edge=0.15 (got ${sp.bull.edgeCI?.lower.toFixed(3)})`);
+  assert(sp.bull.verdict === 'edge detected', `verdict = 'edge detected' when edge CI lower > 0`);
+
+  // Verdict = 'no detectable edge' when edge CI includes 0
+  const tinyEdgeSignals = Array.from({ length: 100 }, (_, i) => ({
+    dir: 'BULL', score: 50, pctMove: i < 36 ? 2.0 : -0.5, correct: i < 36, barIndex: i,
+    close: 100, label: '2021-01-01',
+  }));
+  const tinyResult = { baseBars: 200, baseBullHits: 70, baseBearHits: 60, signals: tinyEdgeSignals };
+  const tp = poolBacktests([tinyResult]);
+  // Hit rate 36%, base rate 35%, edge 1% — interval clearly includes 0
+  assert(tp.bull.verdict === 'no detectable edge', `verdict = 'no detectable edge' when edge ≈ 0.01`);
+
+  // Verdict = 'not enough signals' when signals < SWING_BT_MIN_TRADES
+  const fewSignals = Array.from({ length: 5 }, (_, i) => ({
+    dir: 'BULL', score: 70, pctMove: 2.0, correct: true, barIndex: i,
+    close: 100, label: '2021-01-01',
+  }));
+  const fewResult = { baseBars: 100, baseBullHits: 30, baseBearHits: 20, signals: fewSignals };
+  const fp = poolBacktests([fewResult]);
+  assert(fp.bull.verdict === 'not enough signals', `verdict = 'not enough signals' when < SWING_BT_MIN_TRADES`);
 }
 
 // ── Summary ───────────────────────────────────────────────────────────────────

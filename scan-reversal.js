@@ -19,8 +19,7 @@ const path = require('path');
 
 const { get }                 = require('./data/daily-candles');
 const { buildFeatures }       = require('./analysis/features');
-const { reversalConfluence }  = require('./analysis/reversal-confluence');
-const { TF_CONFIG, buildTideGetter } = require('./analysis/reversal-runner');
+const { TF_CONFIG, buildTideGetter, scoreBarFull } = require('./analysis/reversal-runner');
 
 // ── Args ──────────────────────────────────────────────────────────────────────
 
@@ -51,22 +50,22 @@ function analyse(symbol) {
   if (candles.length < 50) return null;
 
   const features = buildFeatures(candles);
-  const getTide  = buildTideGetter(candles, TF_CONFIG.weekly);  // weekly trade Tide
+  const getTide  = buildTideGetter(candles, TF_CONFIG.weekly);
   const cfg      = TF_CONFIG.weekly;
+  const ctx      = { candles, features, getTide, cfg };
 
   // Evaluate the last `lookback` bars
   const results = [];
   for (let offset = lookback - 1; offset >= 0; offset--) {
     const i = candles.length - 1 - offset;
     if (i < 1) continue;
-    const tideTrend = getTide(candles[i]);
-    const conf = reversalConfluence(candles, features, i, { tideTrend, levelLookback: cfg.levelLookback });
+    const r = scoreBarFull(ctx, i);
     results.push({
       date:  candles[i].date,
       close: candles[i].close,
-      tide:  tideTrend,
-      bull:  conf.bullish,
-      bear:  conf.bearish,
+      tide:  r.tideTrend,
+      bull:  r.bull,
+      bear:  r.bear,
     });
   }
 
@@ -81,7 +80,7 @@ function gradeColor(grade) {
   return '#6b7280';
 }
 
-function scoreBar(score) {
+function scoreBarHtml(score) {
   const color = score >= 60 ? '#16a34a' : score >= 40 ? '#d97706' : '#d1d5db';
   return `<div style="background:#e5e7eb;border-radius:4px;height:10px;width:100px;display:inline-block;vertical-align:middle;">
     <div style="background:${color};height:10px;border-radius:4px;width:${score}px;"></div>
@@ -116,11 +115,11 @@ function buildHtml(allData, generatedAt) {
         <td style="padding:10px 12px;color:#6b7280;">${r.date}</td>
         <td style="padding:10px 12px;text-align:right;">₹${r.close.toLocaleString('en-IN', {maximumFractionDigits:2})}</td>
         <td style="padding:10px 12px;">
-          ${scoreBar(r.bull.score)}
+          ${scoreBarHtml(r.bull.score)}
           <span style="margin-left:6px;font-size:11px;font-weight:600;color:${bullColor};">${r.bull.grade}</span>
         </td>
         <td style="padding:10px 12px;">
-          ${scoreBar(r.bear.score)}
+          ${scoreBarHtml(r.bear.score)}
           <span style="margin-left:6px;font-size:11px;font-weight:600;color:${bearColor};">${r.bear.grade}</span>
         </td>
       </tr>`;

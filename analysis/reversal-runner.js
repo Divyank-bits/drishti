@@ -4,11 +4,13 @@
  *              scan (report-server.js) and the backtest CLI (reversal-backtest.js).
  *
  *              Exports:
- *                TF_CONFIG       — timeframe meta (moved from report-server.js)
- *                buildTideGetter — higher-TF trend getter with no lookahead
- *                scoreBar        — score one candle bar given context
- *                scanSeries      — walk a series and return all signal objects
- *                backtestSeries  — full backtest with base rate, dedup, buckets
+ *                TF_CONFIG        — timeframe meta
+ *                buildTideGetter  — higher-TF trend getter with no lookahead
+ *                scoreBar         — score one bar; null when both sides < threshold
+ *                scoreBarFull     — score one bar; always returns both sides
+ *                scanSeries       — walk a series and return all signal objects
+ *                backtestSeries   — full backtest with base rate, dedup, buckets
+ *                poolBacktests    — pool results across symbols with Wilson 95% CI
  */
 
 'use strict';
@@ -21,6 +23,7 @@ const config                            = require('../config');
 
 const SIGNAL_THRESHOLD = 45;   // MODERATE >= 45
 const OUTCOME_PCT      = 1.0;  // minimum % move to call it a confirmed reversal
+const IS_OOS_GAP       = 5;    // bars to exclude before OOS boundary (IS outcomes never use OOS data)
 
 // ── Timeframe configs ─────────────────────────────────────────────────────────
 //   Weekly trade  → daily candles   (5 days forward)
@@ -138,6 +141,47 @@ function scoreBar(ctx, i) {
            bullSignals: r.bullish.signals, bearSignals: r.bearish.signals };
 }
 
+// ── Score one bar (full — always returns both sides) ─────────────────────────
+/**
+ * Like scoreBar but never returns null — returns both bull and bear sides
+ * regardless of threshold. Used by live scan displays that need all bars.
+ *
+ * @returns {{ label, close, dir, trend, tideTrend, bull, bear, bullScore, bearScore }}
+ */
+function scoreBarFull(ctx, i) {
+  const { candles, features, getTide, cfg } = ctx;
+  const tideTrend = getTide ? getTide(candles[i]) : null;
+  const r         = reversalConfluence(candles, features, i, { tideTrend, levelLookback: cfg.levelLookback });
+  const close     = candles[i].close;
+  const label     = candles[i][cfg.keyField];
+  const dir       = r.bullish.score >= r.bearish.score ? 'BULL' : 'BEAR';
+
+  return {
+    label, close, dir, trend: r.trend, tideTrend,
+    bull: r.bullish, bear: r.bearish,
+    bullScore: r.bullish.score, bearScore: r.bearish.score,
+  };
+}
+
+// ── Wilson 95% confidence interval for a proportion ──────────────────────────
+function wilsonCI(k, n, z = 1.96) {
+  if (n === 0) return { lower: 0, upper: 1 };
+  const p     = k / n;
+  const z2    = z * z;
+  const denom = 1 + z2 / n;
+  const ctr   = (p + z2 / (2 * n)) / denom;
+  const mgn   = z * Math.sqrt(p * (1 - p) / n + z2 / (4 * n * n)) / denom;
+  return { lower: Math.max(0, ctr - mgn), upper: Math.min(1, ctr + mgn) };
+}
+
+// ── 95% CI for the difference of two proportions (Wald) ──────────────────────
+function edgeDiffCI(pH, nH, pB, nB, z = 1.96) {
+  if (!nH || !nB) return null;
+  const se   = Math.sqrt(pH * (1 - pH) / nH + pB * (1 - pB) / nB);
+  const diff = pH - pB;
+  return { lower: diff - z * se, upper: diff + z * se };
+}
+
 // ── Scan a whole series ───────────────────────────────────────────────────────
 /**
  * Walk the series from warmup onwards and return all signal objects with outcomes.
@@ -213,13 +257,22 @@ function backtestSeries(rawDaily, tf, opts = {}) {
   const startBar  = sample === 'OOS' ? oosStart : cfg.warmup;
   const endBar    = sample === 'IS'  ? oosStart : candles.length;
 
+  // ── Find first bar where Tide is available ────────────────────────────────
+  let tideStartBar = startBar;
+  while (tideStartBar < endBar && getTide(candles[tideStartBar]) === null) tideStartBar++;
+  const tideNaCount = tideStartBar - startBar;
+
+  // IS outcomes must not use OOS bars: last valid outcome fwdIdx < oosStart - IS_OOS_GAP
+  const isOutcomeCutoff = sample === 'IS' ? oosStart - IS_OOS_GAP : Infinity;
+
   const ctx = { candles, features, getTide, cfg };
 
-  // ── Compute base rate over the whole evaluation window ────────────────────
+  // ── Compute base rate over the same bars signals are evaluated on ─────────
   let baseBullHits = 0, baseBearHits = 0, baseBars = 0;
-  for (let i = startBar; i < endBar; i++) {
+  for (let i = tideStartBar; i < endBar; i++) {
     const fwdIdx = i + cfg.fwdBars;
     if (fwdIdx >= candles.length) continue;
+    if (fwdIdx >= isOutcomeCutoff) continue;
     const pctMove = ((candles[fwdIdx].close - candles[i].close) / candles[i].close) * 100;
     if (pctMove >= OUTCOME_PCT)  baseBullHits++;
     if (pctMove <= -OUTCOME_PCT) baseBearHits++;
@@ -230,14 +283,13 @@ function backtestSeries(rawDaily, tf, opts = {}) {
 
   // ── Walk and collect raw signals ──────────────────────────────────────────
   const rawSignals = [];
-  for (let i = startBar; i < endBar; i++) {
+  for (let i = tideStartBar; i < endBar; i++) {
     const sig = scoreBar(ctx, i);
     if (!sig) continue;
 
     const fwdIdx = i + cfg.fwdBars;
-    if (fwdIdx < candles.length) {
-      const fwdClose = candles[fwdIdx].close;
-      const pctMove  = ((fwdClose - sig.close) / sig.close) * 100;
+    if (fwdIdx < candles.length && fwdIdx < isOutcomeCutoff) {
+      const pctMove  = ((candles[fwdIdx].close - sig.close) / sig.close) * 100;
       sig.pctMove    = pctMove;
       sig.correct    = sig.dir === 'BULL' ? pctMove >= OUTCOME_PCT : pctMove <= -OUTCOME_PCT;
     } else {
@@ -313,8 +365,8 @@ function backtestSeries(rawDaily, tf, opts = {}) {
     tf, sample,
     modelVersion: REVERSAL_MODEL_VERSION,
     oosStart: candles[oosStart] ? candles[oosStart].date || candles[oosStart][cfg.keyField] : null,
-    totalBars: endBar - startBar,
-    baseBars,
+    totalBars: endBar - tideStartBar,
+    baseBars, baseBullHits, baseBearHits, tideNaCount,
     bull: {
       raw:   stats(rawSignals.filter(s => s.dir === 'BULL'), 'BULL'),
       dedup: stats(bullDedup, 'BULL'),
@@ -331,4 +383,81 @@ function backtestSeries(rawDaily, tf, opts = {}) {
   };
 }
 
-module.exports = { TF_CONFIG, buildTideGetter, scoreBar, scanSeries, backtestSeries, SIGNAL_THRESHOLD, OUTCOME_PCT };
+// ── Pool backtest results across symbols with Wilson 95% CI ───────────────────
+/**
+ * @param {Array} resultsArr — array of backtestSeries() return values
+ * @returns {{ bull, bear, bullBuckets, bearBuckets, pooledBaseBars, baseRateBull, baseRateBear }}
+ */
+function poolBacktests(resultsArr) {
+  let pooledBaseBars = 0, pooledBaseBullHits = 0, pooledBaseBearHits = 0;
+  const allBullSigs = [], allBearSigs = [];
+
+  for (const r of resultsArr) {
+    if (!r || r.error) continue;
+    pooledBaseBars     += r.baseBars     || 0;
+    pooledBaseBullHits += r.baseBullHits || 0;
+    pooledBaseBearHits += r.baseBearHits || 0;
+    for (const s of (r.signals || [])) {
+      if (s.dir === 'BULL') allBullSigs.push(s);
+      else                   allBearSigs.push(s);
+    }
+  }
+
+  const baseRateBull = pooledBaseBars > 0 ? pooledBaseBullHits / pooledBaseBars : null;
+  const baseRateBear = pooledBaseBars > 0 ? pooledBaseBearHits / pooledBaseBars : null;
+
+  function pooledStats(sigs, baseRate) {
+    const withOutcome = sigs.filter(s => s.pctMove !== null);
+    const hits        = withOutcome.filter(s => s.correct);
+    const nH          = withOutcome.length;
+    const hitRate     = nH > 0 ? hits.length / nH : null;
+    const hitCI       = nH > 0 ? wilsonCI(hits.length, nH) : null;
+    const edge        = hitRate !== null && baseRate !== null ? hitRate - baseRate : null;
+    const edgeCI      = hitRate !== null && baseRate !== null && nH > 0 && pooledBaseBars > 0
+                        ? edgeDiffCI(hitRate, nH, baseRate, pooledBaseBars) : null;
+    const avgMove     = nH > 0
+      ? withOutcome.reduce((acc, x) => acc + (x.dir === 'BULL' ? x.pctMove : -x.pctMove), 0) / nH
+      : null;
+    const lowSample   = sigs.length < config.SWING_BT_MIN_TRADES;
+
+    let verdict;
+    if (sigs.length < config.SWING_BT_MIN_TRADES) verdict = 'not enough signals';
+    else if (edgeCI !== null && edgeCI.lower > 0)  verdict = 'edge detected';
+    else                                            verdict = 'no detectable edge';
+
+    return { signals: sigs.length, withOutcome: nH, hits: hits.length,
+             hitRate, hitCI, baseRate, edge, edgeCI, avgDirectionalMove: avgMove,
+             lowSample, verdict };
+  }
+
+  const BUCKETS = [
+    { label: '45–54', min: 45, max: 54 },
+    { label: '55–64', min: 55, max: 64 },
+    { label: '65–79', min: 65, max: 79 },
+    { label: '80+',   min: 80, max: 999 },
+  ];
+
+  function pooledBuckets(sigs) {
+    return BUCKETS.map(b => {
+      const inB    = sigs.filter(s => s.score >= b.min && s.score <= b.max && s.pctMove !== null);
+      const hits   = inB.filter(s => s.correct);
+      const hitCI  = inB.length > 0 ? wilsonCI(hits.length, inB.length) : null;
+      const hitRate = inB.length > 0 ? hits.length / inB.length : null;
+      const avgMove = inB.length > 0
+        ? inB.reduce((acc, s) => acc + (s.dir === 'BULL' ? s.pctMove : -s.pctMove), 0) / inB.length
+        : null;
+      return { bucket: b.label, count: inB.length, hitRate, hitCI, avgDirectionalMove: avgMove };
+    });
+  }
+
+  return {
+    bull: pooledStats(allBullSigs, baseRateBull),
+    bear: pooledStats(allBearSigs, baseRateBear),
+    bullBuckets: pooledBuckets(allBullSigs),
+    bearBuckets: pooledBuckets(allBearSigs),
+    pooledBaseBars, pooledBaseBullHits, pooledBaseBearHits,
+    baseRateBull, baseRateBear,
+  };
+}
+
+module.exports = { TF_CONFIG, buildTideGetter, scoreBar, scoreBarFull, scanSeries, backtestSeries, poolBacktests, SIGNAL_THRESHOLD, OUTCOME_PCT };
