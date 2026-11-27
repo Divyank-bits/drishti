@@ -7,9 +7,9 @@
  *              plus a full breakdown of which signals fired and how many points
  *              each contributed.
  *
- *              A score >= 60 is considered HIGH confluence.
- *              A score >= 40 is MODERATE.
- *              Below 40 is LOW — not a high-probability reversal zone.
+ *              A score >= 65 is HIGH confluence.
+ *              A score >= 45 is MODERATE.
+ *              Below 45 is LOW — not a high-probability reversal zone.
  *
  * Signals checked (bullish / bearish are mirrors of each other):
  *
@@ -21,7 +21,7 @@
  *   Tier 2 — Momentum divergence (supporting evidence):
  *     RSI divergence 18 pts,  Stoch divergence 12 pts
  *   Tier 3 — Price location (anchor):
- *     Pivot S/R 10–18 pts (touch-based),  Dynamic S/R 6 pts
+ *     Pivot S/R 10–18 pts (touch-based, major=3+ only),  Dynamic S/R 6 pts
  *   Tier 4 — Entry trigger:
  *     Candlestick 4–15 pts,  EMA5 PCO/NCO 10 pts,  Fibonacci 10 pts
  *   Tier 5 — Confirmation:
@@ -30,6 +30,9 @@
  *
  *   Minimum: 2 positive signals must fire.
  */
+
+/** Model version — bump by hand on any change to signal logic or weights. */
+const REVERSAL_MODEL_VERSION = '10.0';
 
 'use strict';
 
@@ -108,11 +111,9 @@ function reversalConfluence(candles, features, i, opts = {}) {
 
   // ── 1. Pivot S/R levels ───────────────────────────────────────────────────
   const { supports: pivotS, resistances: pivotR } = levelsAt(candles, features.pivots, i, levelLookback);
-  // Check major first (3+ touches), fall back to minor (2 touches) for lower points
-  const nearMajorSupport    = _nearLevel(close, pivotS.filter(l => l.major), tolPct)
-                           || _nearLevel(close, pivotS.filter(l => l.touches >= 2 && !l.major), tolPct);
-  const nearMajorResistance = _nearLevel(close, pivotR.filter(l => l.major), tolPct)
-                           || _nearLevel(close, pivotR.filter(l => l.touches >= 2 && !l.major), tolPct);
+  // Only major levels (3+ touches or structural extreme) qualify for pivot-support/resistance scoring
+  const nearMajorSupport    = _nearLevel(close, pivotS.filter(l => l.major), tolPct);
+  const nearMajorResistance = _nearLevel(close, pivotR.filter(l => l.major), tolPct);
 
   // ── 2. Dynamic S/R (BB bands + EMA50) ────────────────────────────────────
   const { supports: dynS, resistances: dynR } = dynamicLevelsAt(candles, features, i);
@@ -120,18 +121,49 @@ function reversalConfluence(candles, features, i, opts = {}) {
   const nearDynResistance = _nearLevel(close, dynR, tolPct);
 
   // ── 3. RSI divergence ─────────────────────────────────────────────────────
-  const rsiDiv = features.rsi14
+  const maxDivAge = config.SWING_DIV_MAX_AGE_BARS;
+  const rawRsiDiv = features.rsi14
     ? detectDivergence(features.pivots, features.rsi14, i, 'RSI')
-    : { bullish: false, bearish: false };
+    : { bullish: false, bearish: false, bullP2Index: null, bullP2Price: null, bearP2Index: null, bearP2Price: null };
+
+  // Age check: divergence counts only when i - p2Index <= maxDivAge
+  // Cancellation: bullish cancelled if any low in (p2Index, i] is below p2Price
+  //               bearish cancelled if any high in (p2Index, i] is above p2Price
+  function _divActive(rawDiv, side) {
+    if (!rawDiv[side]) return false;
+    const p2Idx   = side === 'bullish' ? rawDiv.bullP2Index : rawDiv.bearP2Index;
+    const p2Price = side === 'bullish' ? rawDiv.bullP2Price : rawDiv.bearP2Price;
+    if (p2Idx === null) return false;
+    if (i - p2Idx > maxDivAge) return false;
+    // Check for cancellation
+    for (let k = p2Idx + 1; k <= i; k++) {
+      if (side === 'bullish' && candles[k].low  < p2Price) return false;
+      if (side === 'bearish' && candles[k].high > p2Price) return false;
+    }
+    return true;
+  }
+
+  const rsiDiv = {
+    bullish: _divActive(rawRsiDiv, 'bullish'),
+    bearish: _divActive(rawRsiDiv, 'bearish'),
+  };
 
   // ── 4. Stochastic divergence ──────────────────────────────────────────────
-  const stochDiv = features.stochK
+  const rawStochDiv = features.stochK
     ? detectDivergence(features.pivots, features.stochK, i, 'STOCH')
-    : { bullish: false, bearish: false };
+    : { bullish: false, bearish: false, bullP2Index: null, bullP2Price: null, bearP2Index: null, bearP2Price: null };
+  const stochDiv = {
+    bullish: _divActive(rawStochDiv, 'bullish'),
+    bearish: _divActive(rawStochDiv, 'bearish'),
+  };
 
   // ── 5. Fibonacci retracement ──────────────────────────────────────────────
+  // Direction-correct: bull side fires only after an up-leg (legDirection==='UP')
+  // bear side fires only after a down-leg (legDirection==='DOWN')
   const fib = retracementAt(candles, features.pivots, i);
-  const fibDeep = fib && fib.classification === 'WATCHFUL';  // >= 61.8%
+  const fibDeep     = fib && fib.classification === 'WATCHFUL';  // >= 61.8%
+  const fibBullDeep = fibDeep && fib.legDirection === 'UP';
+  const fibBearDeep = fibDeep && fib.legDirection === 'DOWN';
 
   // ── 6. Candlestick patterns ───────────────────────────────────────────────
   const trendFiveBarsAgo = i >= 5 ? trendAt(features, i - 5) : null;
@@ -157,16 +189,22 @@ function reversalConfluence(candles, features, i, opts = {}) {
 
   // ── 8. Volume spike on this candle ───────────────────────────────────────
   // volRatio = current volume / 20-bar average; >=1.5 = meaningful surge
-  const volRatio = features.volRatio ? features.volRatio[i] : null;
-  const volSpike = volRatio !== null && volRatio >= 1.5;
-  const volPts   = volRatio === null ? 0
-                 : volRatio >= 2.5   ? 10
-                 : volRatio >= 2.0   ? 8
-                 : volRatio >= 1.5   ? 5
-                 : 0;
+  // Direction-correct: bull side only fires on bullish candles; bear only on bearish
+  const volRatio    = features.volRatio ? features.volRatio[i] : null;
+  const isBullCandle = candles[i].close > candles[i].open;
+  const isBearCandle = candles[i].close < candles[i].open;
+  function _volPts(ratio) {
+    if (ratio === null || ratio < 1.5) return 0;
+    if (ratio >= 2.5) return 10;
+    if (ratio >= 2.0) return 8;
+    return 5;
+  }
+  const bullVolPts = isBullCandle ? _volPts(volRatio) : 0;
+  const bearVolPts = isBearCandle ? _volPts(volRatio) : 0;
 
   // ── 9. Strong candle body (reversal conviction) ───────────────────────────
   // Body size relative to the 14-bar ATR — large body = decisive move
+  // Direction-correct: bull body only fires when close > open; bear only when close < open
   const atr     = features.atr14 ? features.atr14[i] : null;
   const candle  = candles[i];
   const bodyPct = atr && atr > 0
@@ -175,7 +213,9 @@ function reversalConfluence(candles, features, i, opts = {}) {
   // >=1.0× ATR = decisive candle body; >=0.6× = moderate
   const strongBody    = bodyPct !== null && bodyPct >= 1.0;
   const moderateBody  = bodyPct !== null && bodyPct >= 0.6 && bodyPct < 1.0;
-  const bodyPts       = strongBody ? 8 : moderateBody ? 4 : 0;
+  const rawBodyPts    = strongBody ? 8 : moderateBody ? 4 : 0;
+  const bullBodyPts   = isBullCandle ? rawBodyPts : 0;
+  const bearBodyPts   = isBearCandle ? rawBodyPts : 0;
 
   // ── 10. BB position — price near extreme band, not just inside ────────────
   // Measures where price sits within the BB channel (0=lower band, 1=upper band)
@@ -272,9 +312,9 @@ function reversalConfluence(candles, features, i, opts = {}) {
       detail: stochDiv.bullish ? 'price lower low, stoch higher low' : null,
     },
     {
-      id: 'fibonacci', label: 'Deep Fibonacci retracement (>=61.8%)', points: 10,
-      fired: fibDeep,
-      detail: fib ? `retracement=${fib.pct.toFixed(1)}%` : null,
+      id: 'fibonacci', label: 'Deep Fibonacci pullback (>=61.8%, after up-leg)', points: 10,
+      fired: fibBullDeep,
+      detail: fib ? `retracement=${fib.pct.toFixed(1)}% leg=${fib.legDirection}` : null,
     },
     {
       id: 'candlestick', label: 'Bullish reversal candle', points: bullCandlePts,
@@ -287,13 +327,13 @@ function reversalConfluence(candles, features, i, opts = {}) {
       detail: rsi !== null ? `rsi=${rsi.toFixed(1)}` : null,
     },
     {
-      id: 'volume-spike', label: 'Volume surge on reversal candle', points: volPts,
-      fired: volSpike,
+      id: 'volume-spike', label: 'Volume surge on bullish candle', points: bullVolPts,
+      fired: bullVolPts > 0,
       detail: volRatio !== null ? `vol=${volRatio.toFixed(2)}x avg` : null,
     },
     {
-      id: 'body-size', label: 'Strong bullish candle body', points: bodyPts,
-      fired: bodyPts > 0,
+      id: 'body-size', label: 'Strong bullish candle body', points: bullBodyPts,
+      fired: bullBodyPts > 0,
       detail: bodyPct !== null ? `body=${bodyPct.toFixed(2)}x ATR` : null,
     },
     {
@@ -352,9 +392,9 @@ function reversalConfluence(candles, features, i, opts = {}) {
       detail: stochDiv.bearish ? 'price higher high, stoch lower high' : null,
     },
     {
-      id: 'fibonacci', label: 'Deep Fibonacci retracement (>=61.8%)', points: 10,
-      fired: fibDeep,
-      detail: fib ? `retracement=${fib.pct.toFixed(1)}%` : null,
+      id: 'fibonacci', label: 'Deep Fibonacci bounce (>=61.8%, after down-leg)', points: 10,
+      fired: fibBearDeep,
+      detail: fib ? `retracement=${fib.pct.toFixed(1)}% leg=${fib.legDirection}` : null,
     },
     {
       id: 'candlestick', label: 'Bearish reversal candle', points: bearCandlePts,
@@ -367,13 +407,13 @@ function reversalConfluence(candles, features, i, opts = {}) {
       detail: rsi !== null ? `rsi=${rsi.toFixed(1)}` : null,
     },
     {
-      id: 'volume-spike', label: 'Volume surge on reversal candle', points: volPts,
-      fired: volSpike,
+      id: 'volume-spike', label: 'Volume surge on bearish candle', points: bearVolPts,
+      fired: bearVolPts > 0,
       detail: volRatio !== null ? `vol=${volRatio.toFixed(2)}x avg` : null,
     },
     {
-      id: 'body-size', label: 'Strong bearish candle body', points: bodyPts,
-      fired: bodyPts > 0,
+      id: 'body-size', label: 'Strong bearish candle body', points: bearBodyPts,
+      fired: bearBodyPts > 0,
       detail: bodyPct !== null ? `body=${bodyPct.toFixed(2)}x ATR` : null,
     },
     {
@@ -410,12 +450,17 @@ function reversalConfluence(candles, features, i, opts = {}) {
 
   // ── R:R — Risk to Reward calculation (SMM Step 13: must be ≥ 3) ──────────
   // Entry = current close (approximate market order)
-  // SL    = low of reversal candle (bull) / high of reversal candle (bear)
+  // SL    = max(candle low/high, close ∓ SWING_REV_MIN_RISK_ATR × ATR14)
+  //         so a tiny candle body doesn't create an unrealistically huge R:R
   // Target = nearest major S/R beyond entry
-  const slBull    = candles[i].low;
-  const slBear    = candles[i].high;
-  const riskBull  = close - slBull;
-  const riskBear  = slBear - close;
+  const atrFloor   = atr ? config.SWING_REV_MIN_RISK_ATR * atr : 0;
+  const rawSlBull  = candles[i].low;
+  const rawSlBear  = candles[i].high;
+  // Apply ATR floor
+  const slBull     = Math.min(rawSlBull, close - atrFloor);
+  const slBear     = Math.max(rawSlBear, close + atrFloor);
+  const riskBull   = close - slBull;
+  const riskBear   = slBear - close;
 
   // Nearest major resistance above = bull target
   const targetBull = (pivotR.find(l => l.major) || dynR[0] || null);
@@ -447,8 +492,8 @@ function _score(signals) {
 }
 
 function _grade(score) {
-  if (score >= 65) return 'HIGH';
-  if (score >= 45) return 'MODERATE';
+  if (score >= 65) return 'HIGH';     // HIGH >= 65
+  if (score >= 45) return 'MODERATE'; // MODERATE >= 45
   return 'LOW';
 }
 
@@ -460,4 +505,4 @@ function _empty() {
   };
 }
 
-module.exports = { reversalConfluence };
+module.exports = { reversalConfluence, REVERSAL_MODEL_VERSION };

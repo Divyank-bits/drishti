@@ -31,14 +31,16 @@ const MIN_BARS_APART     = 8;     // pivots must be at least 8 bars apart
  * @param {(number|null)[]} oscillator — index-aligned series (RSI or Stochastic %K)
  * @param {number} i
  * @param {'RSI'|'STOCH'} label — for the returned `on` field
- * @returns {{ bullish: boolean, bearish: boolean, on: string }}
+ * @returns {{ bullish: boolean, bearish: boolean, on: string,
+ *             bullP2Index: number|null, bullP2Price: number|null,
+ *             bearP2Index: number|null, bearP2Price: number|null }}
  */
 function detectDivergence(pivots, oscillator, i, label) {
   const knownLows  = pivotsKnownAt(pivots.lows,  i);
   const knownHighs = pivotsKnownAt(pivots.highs, i);
 
-  let bullish = false;
-  let bearish = false;
+  let bullish = false, bullP2Index = null, bullP2Price = null;
+  let bearish = false, bearP2Index = null, bearP2Price = null;
 
   // Bullish divergence: price meaningfully lower low, oscillator higher low
   if (knownLows.length >= 2) {
@@ -53,7 +55,9 @@ function detectDivergence(pivots, oscillator, i, label) {
       const pricePctMove = ((p1.price - p2.price) / p1.price) * 100;  // positive = price fell
       const oscChange    = osc2 - osc1;                                // positive = osc rose
       if (pricePctMove >= MIN_PRICE_MOVE_PCT && oscChange >= MIN_OSC_CHANGE) {
-        bullish = true;
+        bullish    = true;
+        bullP2Index = p2.index;
+        bullP2Price = p2.price;
       }
     }
   }
@@ -71,12 +75,14 @@ function detectDivergence(pivots, oscillator, i, label) {
       const pricePctMove = ((p2.price - p1.price) / p1.price) * 100;  // positive = price rose
       const oscChange    = osc1 - osc2;                                // positive = osc fell
       if (pricePctMove >= MIN_PRICE_MOVE_PCT && oscChange >= MIN_OSC_CHANGE) {
-        bearish = true;
+        bearish    = true;
+        bearP2Index = p2.index;
+        bearP2Price = p2.price;
       }
     }
   }
 
-  return { bullish, bearish, on: label };
+  return { bullish, bearish, on: label, bullP2Index, bullP2Price, bearP2Index, bearP2Price };
 }
 
 module.exports = { detectDivergence };

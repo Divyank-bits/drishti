@@ -30,6 +30,7 @@ Each phase is only started after the user explicitly confirms the previous phase
 | **7** | Swing setup engine + setup backtester — daily candle store, analysis library, 6 swing setups, backtester + report | 🔜 NEXT |
 | **8** | Evening scanner, `/smm` command, risk module, journal | ✅ COMPLETE |
 | **9** | Options backtesting + analytics (optional) — SQLite, NSE Bhavcopy, candle replay, performance report | ✅ COMPLETE |
+| **10** | Reversal confluence correctness + honest backtest — direction-correct signals, 3-touch levels, Tide no-lookahead, divergence age/cancellation, base rate vs hit rate | ✅ COMPLETE (waiting for pooled IS backtest confirmation) |
 
 **Do not implement code from a future phase while building the current one.**
 

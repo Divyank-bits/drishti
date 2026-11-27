@@ -22,7 +22,7 @@ const { pivotsKnownAt } = require('./swings');
  * @param {Array}  candles
  * @param {{ highs: Array, lows: Array }} pivots
  * @param {number} i
- * @returns {{ pct: number, classification: 'HEALTHY'|'NEUTRAL'|'WATCHFUL' } | null}
+ * @returns {{ pct: number, classification: 'HEALTHY'|'NEUTRAL'|'WATCHFUL', legDirection: 'UP'|'DOWN' } | null}
  */
 function retracementAt(candles, pivots, i) {
   const knownHighs = pivotsKnownAt(pivots.highs, i);
@@ -37,17 +37,19 @@ function retracementAt(candles, pivots, i) {
   const swingLen = Math.abs(lastHigh.price - lastLow.price);
   if (swingLen === 0) return null;
 
-  let swingStart, swingEnd, currentPrice;
-  currentPrice = candles[i].close;
+  let swingStart, swingEnd, legDirection;
+  const currentPrice = candles[i].close;
 
   if (lastHigh.index > lastLow.index) {
     // Most recent swing was upward (low → high); measure retracement from the high
-    swingStart = lastLow.price;
-    swingEnd   = lastHigh.price;
+    swingStart   = lastLow.price;
+    swingEnd     = lastHigh.price;
+    legDirection = 'UP';
   } else {
     // Most recent swing was downward (high → low); measure retracement from the low
-    swingStart = lastHigh.price;
-    swingEnd   = lastLow.price;
+    swingStart   = lastHigh.price;
+    swingEnd     = lastLow.price;
+    legDirection = 'DOWN';
   }
 
   const totalMove   = Math.abs(swingEnd - swingStart);
@@ -58,7 +60,7 @@ function retracementAt(candles, pivots, i) {
   else if (retracement >= 61.8) classification = 'WATCHFUL';
   else                          classification = 'NEUTRAL';
 
-  return { pct: retracement, classification };
+  return { pct: retracement, classification, legDirection };
 }
 
 module.exports = { retracementAt };

@@ -23,6 +23,8 @@
     "scrip:fetch": "node scripts/fetch-dhan-scrip-ids.js",
     "daily:sync": "node sync-daily.js --symbols NIFTY,RELIANCE,HDFCBANK,ASIANPAINT",
     "reversal:scan": "node scan-reversal.js --symbols NIFTY,RELIANCE,HDFCBANK,ASIANPAINT",
+    "reversal:backtest": "node reversal-backtest.js",
+    "test:phase10": "node tests/test-phase10.js",
     "reports": "node report-server.js"
   },
   "dependencies": {

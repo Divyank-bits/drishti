@@ -60,7 +60,7 @@ function pivotsKnownAt(pivots, i) {
  * Clusters known pivot prices and returns support/resistance levels as of bar i.
  *
  * A level is **major** when:
- *   - it has 2+ pivot touches, OR
+ *   - it has SWING_LEVEL_MAJOR_TOUCHES (default 3) or more pivot touches, OR
  *   - its price is the highest high or lowest low of the lookback window.
  *
  * Returns levels sorted by distance from candles[i].close (closest first).
@@ -72,6 +72,7 @@ function pivotsKnownAt(pivots, i) {
  *   Each element: { price: number, touches: number, major: boolean }
  */
 function levelsAt(candles, pivots, i, lookback = config.SWING_LEVEL_LOOKBACK) {
+  const majorTouches = config.SWING_LEVEL_MAJOR_TOUCHES;
   const clusterPct = config.SWING_LEVEL_CLUSTER_PCT / 100;
   const currentClose = candles[i].close;
 
@@ -104,9 +105,9 @@ function levelsAt(candles, pivots, i, lookback = config.SWING_LEVEL_LOOKBACK) {
       if (!merged) levels.push({ price, touches: 1, major: false });
     }
 
-    // Tag major levels: 3+ touches, or structural extreme (highest high / lowest low)
+    // Tag major levels: SWING_LEVEL_MAJOR_TOUCHES+ touches, or structural extreme
     for (const lv of levels) {
-      lv.major = lv.touches >= 3 ||
+      lv.major = lv.touches >= majorTouches ||
         majorExtremes.some(e => Math.abs(lv.price - e) / e <= clusterPct);
     }
 

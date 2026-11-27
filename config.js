@@ -115,6 +115,12 @@ const config = {
   SWING_LEVEL_LOOKBACK: 250,        // bars searched for S/R levels                 [assumption]
   SWING_LEVEL_CLUSTER_PCT: 1.0,     // pivots within 1% form one level              [assumption]
   SWING_AT_LEVEL_PCT: 1.0,          // "at support/resistance" tolerance            [assumption]
+  // user decision: two candles do not make a support — a level is major only with 3+ touches
+  SWING_LEVEL_MAJOR_TOUCHES: 3,
+  // pivot confirms after 5 bars, then 10 more bars allowed before divergence is too stale [assumption]
+  SWING_DIV_MAX_AGE_BARS: 15,
+  // if candle risk (close−low for bull, high−close for bear) is < this × ATR14, use ATR floor [assumption]
+  SWING_REV_MIN_RISK_ATR: 0.5,
 
   SWING_VOLUME_AVG_PERIOD: 10,      // "average of last few days"                   [assumption: 10]
   SWING_HEAVY_VOLUME_MULT: 1.0,     // "more than average"                          (course)

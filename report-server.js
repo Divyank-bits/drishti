@@ -19,10 +19,10 @@ const express     = require('express');
 const { spawn }   = require('child_process');
 const path        = require('path');
 
-const { get, toWeekly, toMonthly, toYearly } = require('./data/daily-candles');
+const { get } = require('./data/daily-candles');
 const { buildFeatures }       = require('./analysis/features');
 const { reversalConfluence }  = require('./analysis/reversal-confluence');
-const { trendAt }             = require('./analysis/swings');
+const { TF_CONFIG, buildTideGetter, scoreBar: runnerScoreBar, backtestSeries } = require('./analysis/reversal-runner');
 
 // ── NIFTY 50 universe grouped by sector ──────────────────────────────────────
 // Source: NSE NIFTY 50 constituents (Dec 2025)
@@ -114,78 +114,7 @@ const SIGNAL_THRESHOLD = 45;   // minimum score to count as a detected signal (M
 const OUTCOME_PCT      = 1.0;  // minimum % move to call it a confirmed reversal
 const PORT             = 3000;
 
-// Timeframe configs — rule: analyze one level BELOW your holding period
-//   Weekly trade  → daily candles   (5 days forward)
-//   Monthly trade → weekly candles  (4 weeks forward)
-//   Yearly trade  → monthly candles (3 months forward)
-// levelLookback: how many bars back to search for S/R levels
-//   daily  candles: 250 bars ≈ 1 year   — fresh levels, not stale
-//   weekly candles:  78 bars ≈ 1.5 yrs  — weekly pivots need more history
-//   monthly candles: 48 bars ≈ 4 years  — monthly pivots are sparse, need 4yr window
-const TF_CONFIG = {
-  weekly:  { fn: d => d,    keyField: 'date',     label: 'Weekly trade',  candleLabel: 'Daily candles',   warmup: 50, fwdBars: 5,  fwdLabel: '5 days',   histYears: 3, levelLookback: 250 },
-  monthly: { fn: toWeekly,  keyField: 'weekKey',  label: 'Monthly trade', candleLabel: 'Weekly candles',  warmup: 50, fwdBars: 4,  fwdLabel: '4 weeks',  histYears: 5, levelLookback: 78  },
-  yearly:  { fn: toMonthly, keyField: 'monthKey', label: 'Yearly trade',  candleLabel: 'Monthly candles', warmup: 24, fwdBars: 3,  fwdLabel: '3 months', histYears: 7, levelLookback: 48  },
-};
-
 const app = express();
-
-// ── Tide getter — higher TF trend for each candle (SMM Step 1) ───────────────
-// Returns a function (candle) → 'UP'|'DOWN'|'SIDEWAYS'|null
-function buildTideGetter(rawDaily, cfg) {
-  // For weekly trade (daily candles)  → tide comes from weekly candles
-  // For monthly trade (weekly candles) → tide comes from monthly candles
-  // For yearly trade (monthly candles) → tide comes from yearly candles
-  let hCandles;
-  if (cfg.keyField === 'date')     hCandles = toWeekly(rawDaily).filter(c => !c.partial);
-  else if (cfg.keyField === 'weekKey') hCandles = toMonthly(rawDaily).filter(c => !c.partial);
-  else                             hCandles = toYearly(rawDaily).filter(c => !c.partial);
-
-  if (hCandles.length < 10) return () => null;
-
-  const hFeatures = buildFeatures(hCandles);
-
-  // Build map: higherTF key string → trend
-  const trendMap = new Map();
-  for (let j = 0; j < hCandles.length; j++) {
-    const hc  = hCandles[j];
-    const key = hc.weekKey || hc.monthKey || hc.yearKey;
-    trendMap.set(key, trendAt(hFeatures, j));
-  }
-
-  // Helpers to map lower-TF candle → higher-TF key
-  function dateToIsoWeek(dateStr) {
-    const d = new Date(dateStr + 'T00:00:00Z');
-    const day = d.getUTCDay() || 7;
-    d.setUTCDate(d.getUTCDate() + 4 - day);
-    const ys  = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-    const wk  = Math.ceil(((d - ys) / 86400000 + 1) / 7);
-    return `${d.getUTCFullYear()}-W${String(wk).padStart(2, '0')}`;
-  }
-
-  function weekKeyToMonthKey(wk) {
-    const [yr, wn] = wk.split('-W').map(Number);
-    const jan4   = new Date(Date.UTC(yr, 0, 4));
-    const monday = new Date(jan4);
-    monday.setUTCDate(jan4.getUTCDate() - (jan4.getUTCDay() || 7) + 1 + (wn - 1) * 7);
-    return monday.toISOString().slice(0, 7);   // 'YYYY-MM'
-  }
-
-  return function getTide(candle) {
-    let hKey;
-    if (cfg.keyField === 'date')         hKey = dateToIsoWeek(candle.date);
-    else if (cfg.keyField === 'weekKey') hKey = weekKeyToMonthKey(candle.weekKey);
-    else                                 hKey = (candle.monthKey || '').slice(0, 4);
-
-    if (!hKey) return null;
-    // Find the most recent higher-TF trend confirmed before or at hKey
-    let result = null;
-    for (const [k, v] of trendMap) {
-      if (k <= hKey) result = v; else break;
-    }
-    return result;
-  };
-}
 
 // ── Sidebar HTML generator ────────────────────────────────────────────────────
 
@@ -424,11 +353,13 @@ app.get('/', (req, res) => {
       </div>`);
       continue;
     }
-    const features = buildFeatures(candles);
-    const i        = candles.length - 1;
-    const r        = reversalConfluence(candles, features, i);
-    const close    = candles[i].close;
-    const date     = candles[i].date;
+    const features  = buildFeatures(candles);
+    const getTide   = buildTideGetter(candles, TF_CONFIG.weekly);  // live scan = weekly trade view
+    const i         = candles.length - 1;
+    const tideTrend = getTide(candles[i]);
+    const r         = reversalConfluence(candles, features, i, { tideTrend, levelLookback: TF_CONFIG.weekly.levelLookback });
+    const close     = candles[i].close;
+    const date      = candles[i].date;
 
     // Determine dominant signal direction for card styling
     const domScore = Math.max(r.bullish.score, r.bearish.score);
@@ -456,6 +387,7 @@ app.get('/', (req, res) => {
         <span class="badge ${gradeClass(r.bearish.grade,'bear')}" title="Bearish score">↓ ${r.bearish.score}</span>
       </div>
       <div class="sc-sigs">${topSigs}</div>
+      <div style="font-size:9.5px;color:#94a3b8;margin-top:4px;">Tide: ${tideTrend === 'UP' ? '↑ UP' : tideTrend === 'DOWN' ? '↓ DOWN' : tideTrend === 'SIDEWAYS' ? '→ SIDE' : 'n/a'}</div>
     </a>`);
 
     details.push(`<details style="margin-bottom:12px;border:1px solid #e5e7eb;border-radius:8px;overflow:hidden;">
@@ -556,50 +488,25 @@ app.get('/backtest', (req, res) => {
     return res.send(shell('Backtest', thinBody, buildSidebar(symbol, tf)));
   }
 
-  const features  = buildFeatures(candles);
-  const getTide   = buildTideGetter(daily, cfg);  // higher TF trend getter
+  // ── Run backtest via shared runner (in-sample only) ──────────────────────
+  const btResult = backtestSeries(daily, tf, { sample: 'IS' });
 
-  // ── Run confluence on each bar ────────────────────────────────────────────
-  const signals = [];
-  for (let i = cfg.warmup; i < candles.length; i++) {
-    const tideTrend = getTide(candles[i]);
-    const r     = reversalConfluence(candles, features, i, { tideTrend, levelLookback: cfg.levelLookback });
-    const close = candles[i].close;
-    const label = candles[i][keyField];
+  // signals list for the table (all deduplicated signals with outcomes)
+  const signals = btResult.signals.map(s => ({
+    ...s,
+    outcome: s.pctMove !== null ? `${s.pctMove >= 0 ? '+' : ''}${s.pctMove.toFixed(1)}%` : null,
+  }));
 
-    const bullFired = r.bullish.score >= SIGNAL_THRESHOLD;
-    const bearFired = r.bearish.score >= SIGNAL_THRESHOLD;
-    if (!bullFired && !bearFired) continue;
-
-    const dir       = r.bullish.score >= r.bearish.score ? 'BULL' : 'BEAR';
-    const score     = dir === 'BULL' ? r.bullish.score : r.bearish.score;
-    const grade     = dir === 'BULL' ? r.bullish.grade : r.bearish.grade;
-    const firedSigs = (dir === 'BULL' ? r.bullish : r.bearish).signals
-                        .filter(s => s.fired).map(s => s.id);
-    const allFired  = [...r.bullish.signals, ...r.bearish.signals]
-                        .filter(s => s.fired);
-
-    let outcome = null, pctMove = null, correct = null;
-    const fwdIdx = i + cfg.fwdBars;
-    if (fwdIdx < candles.length) {
-      const fwdClose = candles[fwdIdx].close;
-      pctMove  = ((fwdClose - close) / close) * 100;
-      correct  = dir === 'BULL' ? pctMove >= OUTCOME_PCT : pctMove <= -OUTCOME_PCT;
-      outcome  = `${pctMove >= 0 ? '+' : ''}${pctMove.toFixed(1)}%`;
-    }
-
-    const side = dir === 'BULL' ? r.bullish : r.bearish;
-    signals.push({ label, close, dir, trend: r.trend, score, grade, firedSigs, allFired,
-                   sl: side.sl, target: side.target, rr: side.rr,
-                   outcome, pctMove, correct });
-  }
-
-  // ── Stats ─────────────────────────────────────────────────────────────────
-  const withOutcome = signals.filter(s => s.correct !== null);
+  // ── Stats helpers ─────────────────────────────────────────────────────────
+  const withOutcome = signals.filter(s => s.pctMove !== null);
   const highSigs    = withOutcome.filter(s => s.grade === 'HIGH');
   const modSigs     = withOutcome.filter(s => s.grade === 'MODERATE');
   const hitRate     = arr => arr.length === 0 ? '—'
     : (arr.filter(s => s.correct).length / arr.length * 100).toFixed(0) + '%';
+  const fmtPct  = v => v === null ? '—' : (v * 100).toFixed(0) + '%';
+  const fmtEdge = v => v === null ? '—' : (v >= 0 ? '+' : '') + (v * 100).toFixed(0) + '%';
+  const bullStats = btResult.bull.dedup;
+  const bearStats = btResult.bear.dedup;
 
   // ── Sidebar ───────────────────────────────────────────────────────────────
   const sidebar = buildSidebar(symbol, tf);
@@ -672,7 +579,7 @@ app.get('/backtest', (req, res) => {
 <div class="stat-row">
   <div class="stat blue">
     <div class="stat-val">${signals.length}</div>
-    <div class="stat-lbl">Signals detected (≥${SIGNAL_THRESHOLD})</div>
+    <div class="stat-lbl">Signals (de-dup · IS · ≥${SIGNAL_THRESHOLD})</div>
   </div>
   <div class="stat green">
     <div class="stat-val" style="color:#15803d;">${hitRate(highSigs)}</div>
@@ -685,6 +592,24 @@ app.get('/backtest', (req, res) => {
   <div class="stat gray">
     <div class="stat-val">${hitRate(withOutcome)}</div>
     <div class="stat-lbl">Overall hit rate · ${withOutcome.length} with outcome</div>
+  </div>
+</div>
+<div class="stat-row" style="margin-top:-6px;">
+  <div class="stat blue" title="Share of all bars with a ${OUTCOME_PCT}%+ up move in ${cfg.fwdLabel}">
+    <div class="stat-val" style="font-size:16px;">${fmtPct(bullStats.baseRate)}</div>
+    <div class="stat-lbl">Bull base rate (all bars)</div>
+  </div>
+  <div class="stat blue" title="Share of all bars with a ${OUTCOME_PCT}%+ down move">
+    <div class="stat-val" style="font-size:16px;">${fmtPct(bearStats.baseRate)}</div>
+    <div class="stat-lbl">Bear base rate (all bars)</div>
+  </div>
+  <div class="stat ${bullStats.edge !== null && bullStats.edge > 0 ? 'green' : 'gray'}" title="Bull signal hit rate minus base rate">
+    <div class="stat-val" style="font-size:16px;">${fmtEdge(bullStats.edge)}</div>
+    <div class="stat-lbl">Bull edge vs base · ${bullStats.lowSample ? '⚠ low sample' : ''}</div>
+  </div>
+  <div class="stat ${bearStats.edge !== null && bearStats.edge > 0 ? 'green' : 'gray'}" title="Bear signal hit rate minus base rate">
+    <div class="stat-val" style="font-size:16px;">${fmtEdge(bearStats.edge)}</div>
+    <div class="stat-lbl">Bear edge vs base · ${bearStats.lowSample ? '⚠ low sample' : ''}</div>
   </div>
 </div>
 

@@ -20,6 +20,7 @@ const path = require('path');
 const { get }                 = require('./data/daily-candles');
 const { buildFeatures }       = require('./analysis/features');
 const { reversalConfluence }  = require('./analysis/reversal-confluence');
+const { TF_CONFIG, buildTideGetter } = require('./analysis/reversal-runner');
 
 // ── Args ──────────────────────────────────────────────────────────────────────
 
@@ -50,16 +51,20 @@ function analyse(symbol) {
   if (candles.length < 50) return null;
 
   const features = buildFeatures(candles);
+  const getTide  = buildTideGetter(candles, TF_CONFIG.weekly);  // weekly trade Tide
+  const cfg      = TF_CONFIG.weekly;
 
   // Evaluate the last `lookback` bars
   const results = [];
   for (let offset = lookback - 1; offset >= 0; offset--) {
     const i = candles.length - 1 - offset;
     if (i < 1) continue;
-    const conf = reversalConfluence(candles, features, i);
+    const tideTrend = getTide(candles[i]);
+    const conf = reversalConfluence(candles, features, i, { tideTrend, levelLookback: cfg.levelLookback });
     results.push({
       date:  candles[i].date,
       close: candles[i].close,
+      tide:  tideTrend,
       bull:  conf.bullish,
       bear:  conf.bearish,
     });
