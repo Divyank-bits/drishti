@@ -32,7 +32,7 @@
  */
 
 /** Model version — bump by hand on any change to signal logic or weights. */
-const REVERSAL_MODEL_VERSION = '10.0';
+const REVERSAL_MODEL_VERSION = '10.1';
 
 'use strict';
 
@@ -117,8 +117,13 @@ function reversalConfluence(candles, features, i, opts = {}) {
 
   // ── 2. Dynamic S/R (BB bands + EMA50) ────────────────────────────────────
   const { supports: dynS, resistances: dynR } = dynamicLevelsAt(candles, features, i);
-  const nearDynSupport    = _nearLevel(close, dynS, tolPct);
-  const nearDynResistance = _nearLevel(close, dynR, tolPct);
+  // Direction-correct: a dynamic resistance only counts if its price is >= close (i.e. the band
+  // is truly overhead); a dynamic support only counts if its price is <= close (truly underfoot).
+  // dynamicLevelsAt always lists bb-upper as resistance and bb-lower as support regardless of
+  // where close is, so we filter here in the scorer to avoid double-counting when price has
+  // already burst through a band.
+  const nearDynSupport    = _nearLevel(close, dynS.filter(l => l.price <= close), tolPct);
+  const nearDynResistance = _nearLevel(close, dynR.filter(l => l.price >= close), tolPct);
 
   // ── 3. RSI divergence ─────────────────────────────────────────────────────
   const maxDivAge = config.SWING_DIV_MAX_AGE_BARS;

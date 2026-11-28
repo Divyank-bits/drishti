@@ -328,7 +328,7 @@ console.log('\nBlock 6 — Grade cut-offs and R:R floor');
   else if (r.bullish.score >= 45) assert(r.bullish.grade === 'MODERATE', `score=${r.bullish.score} ≥45 → grade=MODERATE`);
   else assert(r.bullish.grade === 'LOW', `score=${r.bullish.score} <45 → grade=LOW`);
 
-  assert(REVERSAL_MODEL_VERSION === '10.0', `REVERSAL_MODEL_VERSION is '10.0' (got '${REVERSAL_MODEL_VERSION}')`);
+  assert(REVERSAL_MODEL_VERSION === '10.1', `REVERSAL_MODEL_VERSION is '10.1' (got '${REVERSAL_MODEL_VERSION}')`);
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -551,6 +551,86 @@ console.log('\nBlock 6 — Grade cut-offs and R:R floor');
     assert(nullConsistencyErr === 0,
       `long synthetic series: null target always yields null rr (errors=${nullConsistencyErr})`);
   }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Block 9 — Dynamic S/R directionality (the 1% cliff fix)
+// ══════════════════════════════════════════════════════════════════════════════
+{
+  console.log('\nBlock 9 — Dynamic S/R directionality (10.1 fix)');
+
+  // Build a 120-bar series with stable price so BB bands are computable
+  const BASE = 1000;
+  const nB = 120;
+  function baseSeries(closeOverride) {
+    return Array.from({ length: nB }, (_, i) => {
+      const c = i === nB - 1 ? closeOverride : (BASE + Math.sin(i * 0.3) * 4);
+      const o = c - 1;
+      return { open: o, high: Math.max(o, c) + 2, low: Math.min(o, c) - 2, close: c,
+               volume: 1000, date: new Date(2023, 0, 1 + i).toISOString().slice(0, 10) };
+    });
+  }
+
+  function dynResScore(closeVal) {
+    const series  = baseSeries(closeVal);
+    const feat    = buildFeatures(series);
+    const r       = reversalConfluence(series, feat, nB - 1);
+    const dynR    = r.bearish.signals.find(s => s.id === 'dynamic-resistance');
+    return { fired: dynR?.fired ?? false, score: r.bearish.score, feat, series };
+  }
+  function dynSupScore(closeVal) {
+    const series  = baseSeries(closeVal);
+    const feat    = buildFeatures(series);
+    const r       = reversalConfluence(series, feat, nB - 1);
+    const dynS    = r.bullish.signals.find(s => s.id === 'dynamic-support');
+    return { fired: dynS?.fired ?? false, score: r.bullish.score, feat, series };
+  }
+
+  // Need a reference bbUpper / bbLower on the last bar of a stable series
+  const stableSeries = baseSeries(BASE);
+  const stableFeat   = buildFeatures(stableSeries);
+  const bbUpper      = stableFeat.bb2Upper[nB - 1];
+  const bbLower      = stableFeat.bb2Lower[nB - 1];
+
+  assert(bbUpper !== null && bbLower !== null, 'Block 9 setup: BB bands computable on stable series');
+
+  // 1. Close ABOVE upper band → dynamic-resistance must NOT fire on bear side
+  {
+    const closeAbove = bbUpper * 1.005;  // 0.5% above upper band
+    const { fired } = dynResScore(closeAbove);
+    assert(!fired, `close (${closeAbove.toFixed(1)}) > bb-upper (${bbUpper.toFixed(1)}): bear dynamic-resistance NOT fired`);
+  }
+
+  // 2. Close BELOW lower band → dynamic-support must NOT fire on bull side
+  {
+    const closeBelow = bbLower * 0.995;  // 0.5% below lower band
+    const { fired } = dynSupScore(closeBelow);
+    assert(!fired, `close (${closeBelow.toFixed(1)}) < bb-lower (${bbLower.toFixed(1)}): bull dynamic-support NOT fired`);
+  }
+
+  // 3. Close BELOW upper band within tolerance (0.5%) → dynamic-resistance STILL fires on bear
+  {
+    const closeBelow = bbUpper * (1 - 0.005);   // 0.5% below upper band, within 1% tolerance
+    const { fired }  = dynResScore(closeBelow);
+    assert(fired, `close (${closeBelow.toFixed(1)}) within 0.5% below bb-upper: bear dynamic-resistance fires`);
+  }
+
+  // 4. No "6-point cliff": score when 1.5% above upper band ≥ score when 0.5% above
+  //    (the extra 0.5% above the band used to drop dynamic-resistance from the score, lowering it)
+  {
+    const closeMild     = bbUpper * 1.005;  // 0.5% above — just past, but was within 1% tolerance
+    const closeExtreme  = bbUpper * 1.015;  // 1.5% above — well outside old 1% tolerance
+    const scoreMild    = dynResScore(closeMild).score;
+    const scoreExtreme = dynResScore(closeExtreme).score;
+    // Before fix: scoreMild > scoreExtreme (cliff) because dyn-res still fired at 0.5%
+    // After fix:  scoreMild <= scoreExtreme  OR  both equal (no cliff) because neither fires
+    assert(scoreMild === scoreExtreme || scoreMild <= scoreExtreme,
+      `no 6-pt cliff: score at 0.5% above (${scoreMild}) ≤ score at 1.5% above (${scoreExtreme})`);
+  }
+
+  // 5. REVERSAL_MODEL_VERSION is '10.1'
+  assert(REVERSAL_MODEL_VERSION === '10.1',
+    `REVERSAL_MODEL_VERSION is '10.1' (got '${REVERSAL_MODEL_VERSION}')`);
 }
 
 // ── Summary ───────────────────────────────────────────────────────────────────
