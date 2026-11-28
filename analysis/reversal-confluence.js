@@ -463,9 +463,13 @@ function reversalConfluence(candles, features, i, opts = {}) {
   const riskBear   = slBear - close;
 
   // Nearest major resistance above = bull target
-  const targetBull = (pivotR.find(l => l.major) || dynR[0] || null);
+  const targetBull = pivotR.find(l => l.major && l.price > close)
+                  || dynR.find(l => l.price > close)
+                  || null;
   // Nearest major support below = bear target
-  const targetBear = (pivotS.find(l => l.major) || dynS[0] || null);
+  const targetBear = pivotS.find(l => l.major && l.price < close)
+                  || dynS.find(l => l.price < close)
+                  || null;
 
   const rrBull = targetBull && riskBull > 0
     ? (targetBull.price - close) / riskBull : null;
@@ -473,8 +477,8 @@ function reversalConfluence(candles, features, i, opts = {}) {
     ? (close - targetBear.price) / riskBear : null;
 
   return {
-    bullish: { ..._score(bullSignals), sl: slBull, target: targetBull?.price || null, rr: rrBull },
-    bearish: { ..._score(bearSignals), sl: slBear, target: targetBear?.price || null, rr: rrBear },
+    bullish: { ..._score(bullSignals), sl: slBull, target: targetBull ? targetBull.price : null, rr: rrBull },
+    bearish: { ..._score(bearSignals), sl: slBear, target: targetBear ? targetBear.price : null, rr: rrBear },
     trend: priorTrend,
   };
 }

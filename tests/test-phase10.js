@@ -47,7 +47,7 @@ function flatSeries(n, price, specIdx, specCandle) {
 const { reversalConfluence, REVERSAL_MODEL_VERSION } = require('../analysis/reversal-confluence');
 const { retracementAt }  = require('../analysis/fibonacci');
 const { detectDivergence } = require('../analysis/divergence');
-const { levelsAt, findPivots } = require('../analysis/swings');
+const { levelsAt, dynamicLevelsAt, findPivots } = require('../analysis/swings');
 const { backtestSeries, buildTideGetter, TF_CONFIG, scoreBar } = require('../analysis/reversal-runner');
 const { buildFeatures }  = require('../analysis/features');
 const config = require('../config');
@@ -431,6 +431,126 @@ console.log('\nBlock 6 — Grade cut-offs and R:R floor');
   const fewResult = { baseBars: 100, baseBullHits: 30, baseBearHits: 20, signals: fewSignals };
   const fp = poolBacktests([fewResult]);
   assert(fp.bull.verdict === 'not enough signals', `verdict = 'not enough signals' when < SWING_BT_MIN_TRADES`);
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Block 8 — R:R target directionality (no negative R:R beyond BB bands)
+// ══════════════════════════════════════════════════════════════════════════════
+{
+  console.log('\nBlock 8 — R:R target directionality');
+
+  const n = 120;
+  function makeSpikeSeries(spikeClose) {
+    return Array.from({ length: n }, (_, i) => {
+      const base = 1000 + Math.sin(i * 0.2) * 5;
+      const isLast = i === n - 1;
+      const c = isLast ? spikeClose : base;
+      const o = isLast ? base : base - 1;
+      return {
+        open: o,
+        high: Math.max(o, c) + 2,
+        low:  Math.min(o, c) - 2,
+        close: c,
+        volume: 1000,
+        date: new Date(2023, 0, 1 + i).toISOString().slice(0, 10),
+      };
+    });
+  }
+
+  // 1. Close above upper band → no bull target from bb-upper (target=null, rr=null)
+  {
+    const upSpike = makeSpikeSeries(1200);
+    const feat = buildFeatures(upSpike);
+    const i = n - 1;
+    const dyn = dynamicLevelsAt(upSpike, feat, i);
+    const bbUpperLv = dyn.resistances.find(l => l.source === 'bb-upper');
+    assert(bbUpperLv && bbUpperLv.price < upSpike[i].close,
+      `close (${upSpike[i].close}) is above bb-upper (${bbUpperLv?.price.toFixed(1)})`);
+
+    const r = reversalConfluence(upSpike, feat, i);
+    assert(r.bullish.target === null, `close > bb-upper: bull target is null (got ${r.bullish.target})`);
+    assert(r.bullish.rr === null, `close > bb-upper: bull rr is null (got ${r.bullish.rr})`);
+  }
+
+  // 2. Close below lower band → no bear target from bb-lower (target=null, rr=null)
+  {
+    const downSpike = makeSpikeSeries(800);
+    const feat = buildFeatures(downSpike);
+    const i = n - 1;
+    const dyn = dynamicLevelsAt(downSpike, feat, i);
+    const bbLowerLv = dyn.supports.find(l => l.source === 'bb-lower');
+    assert(bbLowerLv && bbLowerLv.price > downSpike[i].close,
+      `close (${downSpike[i].close}) is below bb-lower (${bbLowerLv?.price.toFixed(1)})`);
+
+    const r = reversalConfluence(downSpike, feat, i);
+    assert(r.bearish.target === null, `close < bb-lower: bear target is null (got ${r.bearish.target})`);
+    assert(r.bearish.rr === null, `close < bb-lower: bear rr is null (got ${r.bearish.rr})`);
+  }
+
+  // 3. Normal case inside BB bands: bull target > close, bear target < close, R:R matches formula
+  {
+    const normal = Array.from({ length: n }, (_, i) => {
+      const c = 1000 + Math.sin(i * 0.25) * 10;
+      return {
+        open: c - 1, high: c + 3, low: c - 3, close: c, volume: 1000,
+        date: new Date(2023, 0, 1 + i).toISOString().slice(0, 10),
+      };
+    });
+    const feat = buildFeatures(normal);
+    const i = n - 1;
+    const close = normal[i].close;
+    const { supports: pivotS, resistances: pivotR } = levelsAt(normal, feat.pivots, i);
+    const { supports: dynS, resistances: dynR } = dynamicLevelsAt(normal, feat, i);
+    const expectedBullTarget = (pivotR.find(l => l.major) || dynR.find(l => l.price > close) || null)?.price ?? null;
+    const expectedBearTarget = (pivotS.find(l => l.major) || dynS.find(l => l.price < close) || null)?.price ?? null;
+
+    const r = reversalConfluence(normal, feat, i);
+    assert(close > feat.bb2Lower[i] && close < feat.bb2Upper[i], 'normal case: close is inside BB bands');
+    assert(r.bullish.target === expectedBullTarget && r.bullish.target > close,
+      `normal case: bull target=${r.bullish.target?.toFixed(2)} > close=${close.toFixed(2)}`);
+    assert(r.bearish.target === expectedBearTarget && r.bearish.target < close,
+      `normal case: bear target=${r.bearish.target?.toFixed(2)} < close=${close.toFixed(2)}`);
+    assert(r.bullish.rr > 0 && r.bearish.rr > 0,
+      `normal case: bull rr=${r.bullish.rr?.toFixed(2)}, bear rr=${r.bearish.rr?.toFixed(2)} both > 0`);
+  }
+
+  // 4. Long synthetic series (600 bars with sharp rallies/drops) → never R:R < 0
+  {
+    const longN = 600;
+    const longSeries = Array.from({ length: longN }, (_, i) => {
+      const wave = Math.sin(i * 0.08) * 150 + Math.sin(i * 0.35) * 60;
+      const trend = i * 0.4;
+      const c = 1000 + trend + wave;
+      return {
+        open: c * 0.997,
+        high: c * 1.012,
+        low:  c * 0.988,
+        close: c,
+        volume: 1000 + (i % 7) * 200,
+        date: new Date(2021, 0, 1 + i).toISOString().slice(0, 10),
+      };
+    });
+    const feat = buildFeatures(longSeries);
+    let negBull = 0, negBear = 0, nullConsistencyErr = 0, aboveUpperCount = 0, belowLowerCount = 0;
+
+    for (let i = 1; i < longN; i++) {
+      if (feat.bb2Upper[i] !== null && longSeries[i].close > feat.bb2Upper[i]) aboveUpperCount++;
+      if (feat.bb2Lower[i] !== null && longSeries[i].close < feat.bb2Lower[i]) belowLowerCount++;
+
+      const r = reversalConfluence(longSeries, feat, i);
+      if (r.bullish.rr !== null && r.bullish.rr < 0) negBull++;
+      if (r.bearish.rr !== null && r.bearish.rr < 0) negBear++;
+      if (r.bullish.target === null && r.bullish.rr !== null) nullConsistencyErr++;
+      if (r.bearish.target === null && r.bearish.rr !== null) nullConsistencyErr++;
+    }
+
+    assert(aboveUpperCount > 0 && belowLowerCount > 0,
+      `long synthetic series exercises both band breaches (above=${aboveUpperCount}, below=${belowLowerCount})`);
+    assert(negBull === 0 && negBear === 0,
+      `long synthetic series: 0 negative R:R values (bull=${negBull}, bear=${negBear})`);
+    assert(nullConsistencyErr === 0,
+      `long synthetic series: null target always yields null rr (errors=${nullConsistencyErr})`);
+  }
 }
 
 // ── Summary ───────────────────────────────────────────────────────────────────
