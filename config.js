@@ -147,6 +147,7 @@ const config = {
   SWING_BT_STOP_MODE: 'CLOSE_BASED',// 'CLOSE_BASED' | 'INTRADAY_TOUCH'
   SWING_BT_OOS_FRACTION: 0.30,      // most recent 30% of dates held out
   SWING_BT_MIN_TRADES: 30,          // below this → LOW_SAMPLE
+  SWING_BT_BOOTSTRAP_SEED: 20261128,// fixed RNG seed for week-block bootstrap
 
   // ── Phase 8 — Evening scanner & risk ─────────────────────────────────────
   SWING_SCAN_ENABLED: process.env.SWING_SCAN_ENABLED !== 'false',

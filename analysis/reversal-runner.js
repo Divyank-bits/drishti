@@ -30,9 +30,9 @@ const IS_OOS_GAP       = 5;    // bars to exclude before OOS boundary (IS outcom
 //   Monthly trade → weekly candles  (4 weeks forward)
 //   Yearly trade  → monthly candles (3 months forward)
 const TF_CONFIG = {
-  weekly:  { fn: d => d,    keyField: 'date',     label: 'Weekly trade',  candleLabel: 'Daily candles',   warmup: 50, fwdBars: 5,  fwdLabel: '5 days',   histYears: 5, levelLookback: 250 },
-  monthly: { fn: toWeekly,  keyField: 'weekKey',  label: 'Monthly trade', candleLabel: 'Weekly candles',  warmup: 50, fwdBars: 4,  fwdLabel: '4 weeks',  histYears: 5, levelLookback: 78  },
-  yearly:  { fn: toMonthly, keyField: 'monthKey', label: 'Yearly trade',  candleLabel: 'Monthly candles', warmup: 24, fwdBars: 3,  fwdLabel: '3 months', histYears: 7, levelLookback: 48  },
+  weekly:  { fn: d => d,    keyField: 'date',     label: 'Weekly trade',  candleLabel: 'Daily candles',   warmup: 50, fwdBars: 5,  fwdLabel: '5 days',   histYears: 5,  levelLookback: 250 },
+  monthly: { fn: toWeekly,  keyField: 'weekKey',  label: 'Monthly trade', candleLabel: 'Weekly candles',  warmup: 50, fwdBars: 4,  fwdLabel: '4 weeks',  histYears: 10, levelLookback: 78  },
+  yearly:  { fn: toMonthly, keyField: 'monthKey', label: 'Yearly trade',  candleLabel: 'Monthly candles', warmup: 24, fwdBars: 3,  fwdLabel: '3 months', histYears: 12, levelLookback: 48  },
 };
 
 // ── Date key helpers ──────────────────────────────────────────────────────────
@@ -63,7 +63,7 @@ function weekKeyToMonthKey(wk) {
  *
  *   Weekly trade  (daily candles)   → tide from last completed week
  *   Monthly trade (weekly candles)  → tide from last completed month
- *   Yearly trade  (monthly candles) → tide from last completed year
+ *   Yearly trade  (monthly candles) → tide from last completed month
  *
  * Returns null (not 'SIDEWAYS') when EMA50 is not available on that higher-TF
  * candle (too little history).  Scores 0 and shows "Tide n/a" on the dashboard.
@@ -76,7 +76,7 @@ function buildTideGetter(rawDaily, cfg) {
   let hCandles;
   if (cfg.keyField === 'date')         hCandles = toWeekly(rawDaily).filter(c => !c.partial);
   else if (cfg.keyField === 'weekKey') hCandles = toMonthly(rawDaily).filter(c => !c.partial);
-  else                                 hCandles = toYearly(rawDaily).filter(c => !c.partial);
+  else                                 hCandles = toMonthly(rawDaily).filter(c => !c.partial);
 
   if (hCandles.length < 10) return () => null;
 
@@ -95,7 +95,7 @@ function buildTideGetter(rawDaily, cfg) {
     let hKey;
     if (cfg.keyField === 'date')         hKey = dateToIsoWeek(candle.date);
     else if (cfg.keyField === 'weekKey') hKey = weekKeyToMonthKey(candle.weekKey);
-    else                                 hKey = (candle.monthKey || '').slice(0, 4);
+    else                                 hKey = candle.monthKey || '';
 
     if (!hKey) return null;
 

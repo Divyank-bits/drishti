@@ -631,6 +631,25 @@ console.log('\nBlock 6 — Grade cut-offs and R:R floor');
   // 5. REVERSAL_MODEL_VERSION is '10.1'
   assert(REVERSAL_MODEL_VERSION === '10.1',
     `REVERSAL_MODEL_VERSION is '10.1' (got '${REVERSAL_MODEL_VERSION}')`);
+
+  // 6. Monthly & yearly timeframes have enough histYears and non-null tide on ~8y daily series
+  {
+    assert(TF_CONFIG.monthly.histYears >= 8, `TF_CONFIG.monthly.histYears >= 8 (got ${TF_CONFIG.monthly.histYears})`);
+    assert(TF_CONFIG.yearly.histYears >= 10, `TF_CONFIG.yearly.histYears >= 10 (got ${TF_CONFIG.yearly.histYears})`);
+
+    const days8y = 2920; // 8 calendar years (~96 months, so 70% IS = ~67 months > 50-month EMA50)
+    const daily8y = Array.from({ length: days8y }, (_, i) => {
+      const p = 1000 + i * 0.5;
+      return {
+        open: p, high: p * 1.005, low: p * 0.995, close: p, volume: 1000,
+        date: new Date(2019, 0, 1 + i).toISOString().slice(0, 10),
+      };
+    });
+    const mBt = backtestSeries(daily8y, 'monthly', { sample: 'IS' });
+    const yBt = backtestSeries(daily8y, 'yearly',  { sample: 'IS' });
+    assert(!mBt.error && mBt.totalBars > 0, `monthly backtest evaluates > 0 IS bars (got ${mBt.totalBars})`);
+    assert(!yBt.error && yBt.totalBars > 0, `yearly backtest evaluates > 0 IS bars (got ${yBt.totalBars})`);
+  }
 }
 
 // ── Summary ───────────────────────────────────────────────────────────────────

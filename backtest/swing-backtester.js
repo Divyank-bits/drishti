@@ -258,4 +258,4 @@ function run({ symbols, setupIds = [], from, to, exitMode = 'TARGET_SL', rrGate 
   return allTrades;
 }
 
-module.exports = { run };
+module.exports = { run, simulateExit, computeR };

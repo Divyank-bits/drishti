@@ -24,7 +24,9 @@
     "daily:sync": "node sync-daily.js --symbols NIFTY,RELIANCE,HDFCBANK,ASIANPAINT",
     "reversal:scan": "node scan-reversal.js --symbols NIFTY,RELIANCE,HDFCBANK,ASIANPAINT",
     "reversal:backtest": "node reversal-backtest.js",
+    "reversal:trades": "node reversal-trades.js",
     "test:phase10": "node tests/test-phase10.js",
+    "test:phase11": "node tests/test-phase11.js",
     "reports": "node report-server.js"
   },
   "dependencies": {
