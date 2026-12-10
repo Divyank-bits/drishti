@@ -1,0 +1,60 @@
+# Phase 12 — NIFTY Opening Range Breakout (ORB): Task List
+
+Intraday strategy on NIFTY 50 **spot 1-minute** candles. Three independent setups, at most one
+trade per setup per day, no target, stop = opposite OR boundary on a candle close, square-off 15:29.
+
+## Rules fixed with the user (2026-12-10)
+
+| # | Decision |
+|---|----------|
+| 1 | Entries **and** candle-close stops fill at the **next candle's open**. Time cutoffs apply to that fill time. |
+| 2 | OR windows (candle-open labels): A `09:15–10:14` (breakouts from 10:15), B `09:15–09:44` (from 09:45), C `09:15–09:19` (from 09:20). |
+| 3 | Setup B has `entryCutoff` (maxEntryTime) **14:00**, configurable, in addition to the 60-min retest window from T0. |
+| 4 | Setup B: an opposite-boundary close before the retest, or an expired 60-min window, ends B for the day (`DONE_FOR_DAY`). No restart. |
+| 5 | P&L in **index points**, gross and net of a configurable round-trip cost (`ORB_COST_POINTS`, default 8), plus **R** (net pts / risk from entry to the stop level). |
+| 6 | A, B, C reported **separately** plus **combined**. |
+| 7 | Data: CSV import + Upstox history (free). Dhan paid Data API not used. |
+
+Implementation choices (not in the spec, made here — revisit if wrong):
+- Range_Pct uses the 09:15 candle's open as Day_Open_Price.
+- "Within 60 min of T0" = fill time ≤ breakout candle time + 60 min (inclusive).
+- A day trades only if ≥ 90% of OR minutes exist (`ORB_MIN_OR_COVERAGE`) and data runs to ≥ 15:20
+  (`ORB_MIN_SESSION_END`; drops special Saturday / Muhurat sessions).
+- EOD exit = open of the 15:29 candle. A stop signalled on the 15:28 close fills there too, labelled STOP.
+- A fill beyond the stop level (risk ≤ 0) skips the trade (`ENTRY_BEYOND_STOP`).
+
+## Step 1 — data + engine ✅ (awaiting user confirmation)
+
+- [x] `intraday_candles` table (`data/intraday-candles.js`), IST open-labelled `YYYY-MM-DD HH:MM`, session 09:15–15:29
+- [x] CSV importer — flexible headers, day-first dates, UTC offsets, auto-fixes close-labelled files (first candle 09:16)
+- [x] Upstox v3 history (`data/upstox-history.js`) — no auth needed, 1m from 2022-01, one request per month
+- [x] `sync-intraday.js` CLI (`--upstox`, `--csv`, `--coverage`)
+- [x] Setup state machines A/B/C (`strategies/orb/orb-setups.js`), invalid transitions throw
+- [x] Backtester + report (`backtest/orb-backtester.js`, `backtest/orb-report.js`), `orb-backtest.js` CLI
+- [x] `tests/test-phase12.js` — 92 tests (Step 1)
+- [x] First full run: 2022-01-03 → 2026-12-09, 1,221 days, 1,410 trades; every trade re-verified against raw candles
+
+## Step 2 — API + frontend ✅ (awaiting user confirmation)
+
+- [x] `api/orb-routes.js` mounted in `report-server.js` at `/api/orb`:
+  `meta`, `results` (cost, setups, directions, from/to, weekdays → summaries, breakdowns, equity, trades, day rows),
+  `day` (1m candles + every setup's record and trade). Backtest cached at zero cost per data version;
+  cost and filters applied per request (~0.1 s). Bad input → 400, unknown day/symbol → 404.
+- [x] `/web`: Vite 8 + React 19 + TypeScript 7, Lightweight Charts 5, TanStack Table 8 / Query 5
+  - live filters: cost presets 0/4/8 + custom, setup, direction, date range, weekday
+  - summary (per setup + combined, Wilson CI), equity curves, breakdowns, day-outcome counts
+  - trades table (sort, paginate) → click opens day replay
+  - day replay: OR box, OR high/low lines (SL side marked), BO/PB, signal candle, next-open fill, SL segment,
+    SL-close candle, exit; plain-language reason on no-trade days; ←/→ keys step days
+- [x] Reusable chart layer in `web/src/charts/` has no ORB knowledge
+- [x] `report-server.js` port configurable via `REPORT_PORT` (index.js instances hold 3000/3001/3003 locally)
+- [x] `tests/test-phase12.js` section 7 — API result building and validation (110 tests total)
+- [x] Verified in the browser: numbers match the CLI for cost 4/6/8 and filter combinations
+
+## Later (not in Step 1 or 2)
+
+- Live: Upstox WebSocket 1m feed → same setup machines; executor adapters for Upstox / Zerodha Kite
+  behind `execution/order-executor.js`. Needs the user's Upstox key in `.env` (not yet added).
+- India VIX intraday/daily for a VIX breakdown; expiry-day breakdown (weekly expiry moved Thu → Tue in Sep 2025).
+- Pre-2022 history via CSV (Kaggle) to extend the sample.
+- Option-premium P&L needs intraday option prices — not available; results are spot/futures-equivalent points.

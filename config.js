@@ -157,6 +157,22 @@ const config = {
   // Hide signals whose backtest evidence is NEGATIVE by default; /smm all shows them
   SWING_ALERT_HIDE_NEGATIVE: process.env.SWING_ALERT_HIDE_NEGATIVE !== 'false',
 
+  // ── Phase 12 — NIFTY Opening Range Breakout (intraday, 1m spot) ──────────
+  // All times are IST candle-open labels: the 09:15 candle covers 09:15:00–09:15:59.
+  // Entries and candle-close stops fill at the NEXT candle's open. Cutoffs apply to that fill time.
+  ORB_SESSION_OPEN: '09:15',
+  ORB_EOD_EXIT: '15:29',             // square-off at the open of the 15:29 candle
+  ORB_MIN_SESSION_END: '15:20',      // backtest skips days whose data ends earlier (special / Muhurat sessions)
+  ORB_MIN_OR_COVERAGE: 0.9,          // fraction of OR minutes that must exist, else DATA_GAP   [assumption]
+  ORB_COST_POINTS: 8,                // round-trip charges + slippage in index points           [assumption]
+                                     // ≈ ₹540 charges per 75-qty futures lot (~7 pts) + ~1 pt slippage
+  ORB_SETUPS: {
+    A: { orEnd: '10:14', rangeFilter: { op: 'GT', pct: 0.5 }, entryCutoff: '12:00' },
+    B: { orEnd: '09:44', rangeFilter: { op: 'LE', pct: 0.5 }, entryCutoff: '14:00', retestWindowMin: 60 },
+    C: { orEnd: '09:19', rangeFilter: null,                    entryCutoff: '12:00' },
+  },
+  ORB_UPSTOX_HISTORY_START: '2022-01-01', // Upstox 1m index history begins Jan 2022 (verified)
+
   // ── Anti-Hunt Config Knobs (Pre-Phase 5) ──────────────────────────────────
   // When false, Rule 3 volume gate is skipped — required when DATA_SOURCE=NSE (volume is always 0)
   ANTI_HUNT_VOLUME_REQUIRED: process.env.ANTI_HUNT_VOLUME_REQUIRED !== 'false',

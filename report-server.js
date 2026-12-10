@@ -6,6 +6,8 @@
  *   GET /backtest?symbol=NIFTY     — weekly reversal backtest for a symbol
  *   GET /sync?symbol=BANKNIFTY     — sync data page (streams live log)
  *   GET /sync/run?symbol=BANKNIFTY — SSE endpoint used by sync page
+ *   GET /orb/                      — ORB backtest UI (React app built from /web)
+ *   GET /api/orb/*                 — ORB backtest JSON API (api/orb-routes.js)
  *
  * Usage:
  *   node report-server.js
@@ -22,6 +24,8 @@ const path        = require('path');
 const { get } = require('./data/daily-candles');
 const { buildFeatures }       = require('./analysis/features');
 const { TF_CONFIG, buildTideGetter, scoreBarFull, backtestSeries } = require('./analysis/reversal-runner');
+const fs                     = require('fs');
+const { router: orbApi }     = require('./api/orb-routes');
 
 // ── NIFTY 50 universe grouped by sector ──────────────────────────────────────
 // Source: NSE NIFTY 50 constituents (Dec 2025)
@@ -111,9 +115,19 @@ const ALL_SYMBOLS  = [...NIFTY_INDICES.map(x => x.sym), ...ALL_NIFTY50.map(x => 
 const DEFAULT_SYMBOLS  = ['NIFTY', 'RELIANCE', 'HDFCBANK', 'ICICIBANK', 'TCS', 'INFY', 'AXISBANK', 'SBIN', 'SUNPHARMA', 'MARUTI'];
 const SIGNAL_THRESHOLD = 45;   // minimum score to count as a detected signal (MODERATE>=45, HIGH>=65)
 const OUTCOME_PCT      = 1.0;  // minimum % move to call it a confirmed reversal
-const PORT             = 3000;
+const PORT             = parseInt(process.env.REPORT_PORT || '3000', 10); // index.js may already hold 3000
 
 const app = express();
+
+// ── ORB backtest UI + API (Phase 12) ─────────────────────────────────────────
+const WEB_DIST = path.join(__dirname, 'web', 'dist');
+app.use('/api/orb', orbApi);
+app.use('/orb', express.static(WEB_DIST));
+app.get(['/orb', '/orb/*'], (req, res) => {
+  const indexHtml = path.join(WEB_DIST, 'index.html');
+  if (fs.existsSync(indexHtml)) return res.sendFile(indexHtml);
+  res.status(503).send('ORB UI not built yet. Run: npm run web:build  (or npm run web:dev for live reload on :5173)');
+});
 
 // ── Sidebar HTML generator ────────────────────────────────────────────────────
 
@@ -267,6 +281,7 @@ function shell(title, body, sidebar = null) {
   <a href="/" class="${title === 'Live Scan' ? 'active' : ''}">Live Scan</a>
   <a href="/backtest" class="${title === 'Backtest' ? 'active' : ''}">Backtest</a>
   <a href="/sync" class="${title === 'Sync Data' ? 'active' : ''}">⬇ Sync Data</a>
+  <a href="/orb/">ORB Intraday</a>
   <span class="nav-spacer"></span>
   <span class="nav-hint">NSE • NIFTY 50</span>
 </nav>
@@ -774,5 +789,6 @@ app.get('/sync/run', (req, res) => {
 app.listen(PORT, () => {
   console.log(`\nDrishti Report Server running at http://localhost:${PORT}`);
   console.log(`  Live Scan : http://localhost:${PORT}/`);
-  console.log(`  Backtest  : http://localhost:${PORT}/backtest?symbol=NIFTY\n`);
+  console.log(`  Backtest  : http://localhost:${PORT}/backtest?symbol=NIFTY`);
+  console.log(`  ORB       : http://localhost:${PORT}/orb/\n`);
 });

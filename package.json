@@ -27,6 +27,12 @@
     "reversal:trades": "node reversal-trades.js",
     "test:phase10": "node tests/test-phase10.js",
     "test:phase11": "node tests/test-phase11.js",
+    "test:phase12": "node tests/test-phase12.js",
+    "intraday:sync": "node sync-intraday.js --upstox --symbol NIFTY",
+    "orb:backtest": "node orb-backtest.js",
+    "web:install": "npm --prefix web install",
+    "web:dev": "npm --prefix web run dev",
+    "web:build": "npm --prefix web run build",
     "reports": "node report-server.js"
   },
   "dependencies": {

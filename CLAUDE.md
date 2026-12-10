@@ -31,6 +31,7 @@ Each phase is only started after the user explicitly confirms the previous phase
 | **8** | Evening scanner, `/smm` command, risk module, journal | ✅ COMPLETE |
 | **9** | Options backtesting + analytics (optional) — SQLite, NSE Bhavcopy, candle replay, performance report | ✅ COMPLETE |
 | **10** | Reversal confluence correctness + honest backtest — direction-correct signals, 3-touch levels, Tide no-lookahead, divergence age/cancellation, base rate vs hit rate | 🔄 IN PROGRESS |
+| **12** | NIFTY Opening Range Breakout (intraday) — 1m candle store (CSV + Upstox), ORB setups A/B/C, backtester, `/api/orb/*` + `/web` (Vite/React/TS + Lightweight Charts) | 🔄 IN PROGRESS (prioritised; see `PHASE_12_TODOS.md`) |
 
 **Do not implement code from a future phase while building the current one.**
 
@@ -128,6 +129,27 @@ sync-daily.js                  ← CLI: sync daily candles from NSE CM Bhavcopy 
 /tests/fixtures/swing          ← hand-built candle fixtures (JSON)
 
 /backtest                      ← Phase 9: candle replayer, options replayer, runner, report
+  orb-backtester.js            ← Phase 12: day-by-day ORB replay + trade simulation (next-open fills)
+  orb-report.js                ← Phase 12: points/R stats, breakdowns, console report
+
+/strategies/orb                ← Phase 12: intraday ORB (separate from options/equity/swing)
+  orb-setups.js                ← per-day state machines for setups A, B, C (pure, candle-by-candle)
+
+/data
+  intraday-candles.js          ← Phase 12: `intraday_candles` store (1m, IST open labels) + CSV importer
+  upstox-history.js            ← Phase 12: Upstox v3 1m history (no auth, from 2022-01, month chunks)
+
+sync-intraday.js               ← Phase 12 CLI: --upstox | --csv | --coverage
+orb-backtest.js                ← Phase 12 CLI: ORB backtest report (+ --json export)
+
+/api
+  orb-routes.js                ← Phase 12: /api/orb/{meta,results,day} (mounted by report-server.js)
+
+/web                           ← Phase 12: Vite + React + TypeScript UI, built to web/dist, served at /orb/
+  src/charts/                  ← strategy-agnostic Lightweight Charts v5 components (CandleChart, LineChart,
+                                  OverlayPrimitive for boxes/segments) — reuse these for other strategies
+  src/orb/                     ← ORB page: filters, summary, equity/breakdowns, trades table, day replay
+  src/api/orb.ts               ← typed API client
 /analytics                     ← Phase 9: SQLite query helpers
 ```
 
@@ -160,6 +182,20 @@ node sync-daily.js --symbols NIFTY --from 2021-01-01      # custom date range
 # Supported index symbols : NIFTY, BANKNIFTY, FINNIFTY, NIFTYIT, MIDCAP
 # Equity symbols          : any valid NSE symbol (RELIANCE, HDFCBANK, ASIANPAINT, TCS, ...)
 # Weekly candles are derived on-the-fly via toWeekly() — not stored separately
+
+# Phase 12 — NIFTY Opening Range Breakout (1m intraday)
+npm run intraday:sync                                     # Upstox 1m NIFTY, incremental (free, no key)
+node sync-intraday.js --csv path/to/nifty_1m.csv --symbol NIFTY   # load a CSV (e.g. Kaggle, pre-2022)
+node sync-intraday.js --coverage --symbol NIFTY           # days stored, partial days
+npm run orb:backtest                                      # all setups, all stored data
+node orb-backtest.js --setups A,B --from 2024-01-01 --cost 4 --json backtest-results/orb.json
+npm run test:phase12
+
+# Phase 12 — ORB web UI (report server on :3000 by default; set REPORT_PORT if index.js already holds it)
+npm run web:install                                       # once: install /web dependencies
+npm run web:build                                         # build web/dist
+REPORT_PORT=3011 npm run reports                          # then open http://localhost:3011/orb/
+REPORT_PORT=3011 npm run web:dev                          # live-reload UI on :5173, API proxied to REPORT_PORT
 
 # Ad-hoc tests
 node tests/test-nse.js             # verify NSE data source connectivity
