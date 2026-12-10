@@ -5,7 +5,8 @@
  *              CLOSES (no intrabar peaks); close-based exits fill at the next candle's open, resting
  *              targets fill inside the candle.
  *
- *   giveback   — once peak close profit ≥ activation, exit when close profit ≤ (1 − givebackPct) × peak
+ *   giveback   — once peak close profit ≥ activation (R, points or % of entry), exit when close
+ *                profit ≤ (1 − givebackPct) × peak
  *   emaTrail   — once close profit ≥ activateR, exit when a 5-min candle closes beyond the 5-min EMA
  *   breakeven  — once close profit ≥ activateR, stop moves to entry ± offset (close-based)
  *   target     — limit order at entry ± k × risk
@@ -22,11 +23,14 @@ const pad = (n) => String(n).padStart(2, '0');
 
 /**
  * Give back a fraction of the peak open profit.
- * @param {{ activateR?:number, activatePts?:number, givebackPct:number }} p — one activation kind
+ * @param {{ activateR?:number, activatePts?:number, activatePct?:number, givebackPct:number }} p
+ *        — one activation kind; activatePct is a percent of the entry price (0.20 → 0.20%)
  */
-function giveback({ activateR = null, activatePts = null, givebackPct }) {
+function giveback({ activateR = null, activatePts = null, activatePct = null, givebackPct }) {
   return ({ dir, entryPrice, risk }) => {
-    const activation = activateR !== null ? activateR * risk : activatePts;
+    const activation = activateR !== null ? activateR * risk
+      : activatePct !== null ? (activatePct / 100) * entryPrice
+      : activatePts;
     let peak = -Infinity;
     return {
       onClose(c) {
@@ -93,6 +97,26 @@ function target({ r }) {
   };
 }
 
+const RULE_BUILDERS = { GIVEBACK: giveback, BREAKEVEN: breakeven, TARGET: target };
+
+/**
+ * Builds a per-setup exit rule from a config map such as config.ORB_FORWARD_EXITS:
+ * { A: { rule: 'GIVEBACK', activatePct: 0.2, givebackPct: 0.5 }, B: null, C: null }.
+ * Setups mapped to null keep the baseline exit (OR stop / 15:29).
+ * @returns {function|null} exitRule factory for simulateDay / the live runner
+ */
+function exitRuleFromConfig(map) {
+  const bySetup = {};
+  for (const [setup, spec] of Object.entries(map || {})) {
+    if (!spec) continue;
+    const { rule, ...params } = spec;
+    if (!RULE_BUILDERS[rule]) throw new Error(`[ORB] Unknown exit rule '${rule}' for setup ${setup}`);
+    bySetup[setup] = RULE_BUILDERS[rule](params);
+  }
+  if (Object.keys(bySetup).length === 0) return null;
+  return (ctx) => (bySetup[ctx.setup] ? bySetup[ctx.setup](ctx) : null);
+}
+
 // ── Indicator inputs ───────────────────────────────────────────────────────
 
 function emaSeries(values, period) {
@@ -155,4 +179,6 @@ function prevDailyEma(dailyCloses, period = 20) {
   return map;
 }
 
-module.exports = { giveback, emaTrail, breakeven, target, build5mEma, prevDailyEma, emaSeries };
+module.exports = {
+  giveback, emaTrail, breakeven, target, exitRuleFromConfig, build5mEma, prevDailyEma, emaSeries,
+};

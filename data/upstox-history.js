@@ -91,6 +91,24 @@ async function fetchChunk(instrumentKey, from, to) {
 }
 
 /**
+ * Today's 1m candles so far from the Upstox v3 intraday endpoint (no login), session only,
+ * oldest first. Returns [] before the session opens.
+ * @param {string} symbol
+ * @returns {Promise<Array>} store rows (source 'UPSTOX')
+ */
+async function fetchIntradayToday(symbol) {
+  const sym = symbol.toUpperCase();
+  const instrumentKey = INSTRUMENT_KEYS[sym];
+  if (!instrumentKey) throw new Error(`No Upstox instrument key for ${sym}`);
+  const url = `${BASE_URL}/intraday/${encodeURIComponent(instrumentKey)}/minutes/1`;
+  const res = await axios.get(url, { headers: { Accept: 'application/json' }, timeout: 15000 });
+  if (res.data.status !== 'success') {
+    throw new Error(`Upstox intraday status=${res.data.status} ${JSON.stringify(res.data.errors || '')}`);
+  }
+  return parseUpstoxCandles(res.data.data.candles || [], sym);
+}
+
+/**
  * Syncs 1m candles for `symbol` over [from, to] into intraday_candles.
  * Without `from`, resumes at the last stored date (re-fetched, so a partial day is completed).
  * @param {string} symbol
@@ -132,4 +150,4 @@ async function syncUpstox(symbol, opts = {}) {
   return { from, to, inserted, days: days.size, errors };
 }
 
-module.exports = { INSTRUMENT_KEYS, monthChunks, parseUpstoxCandles, syncUpstox };
+module.exports = { fetchIntradayToday, INSTRUMENT_KEYS, monthChunks, parseUpstoxCandles, syncUpstox };

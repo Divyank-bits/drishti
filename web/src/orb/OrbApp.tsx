@@ -3,7 +3,7 @@
  * @description ORB backtest page: filters → summary → Overview / Trades / Day replay tabs.
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { fetchMeta, fetchResults, type Filters, type Meta, type SummaryKey, type Trade } from '../api/orb';
 import { FilterBar } from './FilterBar';
@@ -12,6 +12,7 @@ import { OverviewPanel } from './OverviewPanel';
 import { TradesTable } from './TradesTable';
 import { DayReplay, type ReplayTarget } from './DayReplay';
 import { SETUP_IDS } from './format';
+import { LivePaper } from './LivePaper';
 
 type Tab = 'overview' | 'trades' | 'replay';
 
@@ -82,8 +83,17 @@ function Page({ meta }: { meta: Meta }) {
   );
 }
 
+type View = 'backtest' | 'live';
+const viewFromHash = (): View => (window.location.hash === '#live' ? 'live' : 'backtest');
+
 export function OrbApp() {
   const meta = useQuery({ queryKey: ['orb-meta'], queryFn: fetchMeta });
+  const [view, setView] = useState<View>(viewFromHash);
+  useEffect(() => {
+    const onHash = () => setView(viewFromHash());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
   return (
     <div className="app">
       <header className="topnav">
@@ -92,14 +102,19 @@ export function OrbApp() {
         <a href="/backtest">Backtest</a>
         <a href="/sync">⬇ Sync Data</a>
         <a href="/orb/" className="active">ORB Intraday</a>
+        <span className="view-switch">
+          <a href="#backtest" className={view === 'backtest' ? 'on' : ''}>Backtest</a>
+          <a href="#live" className={view === 'live' ? 'on' : ''}>Live paper</a>
+        </span>
         <span className="grow" />
         <span className="hint">NIFTY Opening Range Breakout · Phase 12</span>
       </header>
       {meta.isError && <div className="error">Cannot reach the API: {(meta.error as Error).message}</div>}
-      {meta.data && meta.data.symbols.length === 0 && (
+      {meta.data && view === 'backtest' && meta.data.symbols.length === 0 && (
         <div className="card">No 1-minute data yet. Run <code>npm run intraday:sync</code> and reload.</div>
       )}
-      {meta.data && meta.data.symbols.length > 0 && <Page meta={meta.data} />}
+      {meta.data && view === 'live' && <LivePaper meta={meta.data} />}
+      {meta.data && view === 'backtest' && meta.data.symbols.length > 0 && <Page meta={meta.data} />}
     </div>
   );
 }

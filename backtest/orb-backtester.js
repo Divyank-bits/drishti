@@ -15,31 +15,15 @@
  *     intrabar(c) → { price, reason } | null   resting order filled inside candle c (checked first)
  *     onClose(c)  → reason | null              close-based exit, filled at the next candle's open
  *   The OR stop and the 15:29 square-off always apply. Without a rule, behaviour is unchanged.
+ *   Trade management lives in strategies/orb/orb-position.js (shared with the live paper engine).
  */
 
 'use strict';
 
 const config = require('../config');
 const { createSetup, SETUP_IDS, toMin, candleMin } = require('../strategies/orb/orb-setups');
+const { OrbPosition, TradeLifecycle, entryRisk } = require('../strategies/orb/orb-position');
 
-const TRADE_TRANSITIONS = {
-  PENDING_ENTRY: ['OPEN', 'SKIPPED'],
-  OPEN:          ['PENDING_EXIT', 'CLOSED'],
-  PENDING_EXIT:  ['CLOSED'],
-};
-
-/** Minimal trade lifecycle guard: PENDING_ENTRY → OPEN → (PENDING_EXIT →) CLOSED. */
-class TradeLifecycle {
-  constructor() { this.state = 'PENDING_ENTRY'; }
-  to(next) {
-    if (!(TRADE_TRANSITIONS[this.state] || []).includes(next)) {
-      throw new Error(`[ORB-Trade] Invalid transition ${this.state} → ${next}`);
-    }
-    this.state = next;
-  }
-}
-
-const round2 = (x) => Math.round(x * 100) / 100;
 
 /**
  * Groups candles (sorted by ts) into [{ date, candles }].
@@ -81,68 +65,28 @@ function simulateDay(date, candles, setupId, opts = {}) {
   if (!sig) return { day, trade: null };
 
   // 2. Fill at the next candle's open
-  const life = new TradeLifecycle();
   const entryIdx = sigIdx + 1;
   const fill = session[entryIdx];
   if (!fill || candleMin(fill) >= eodMin) {
-    life.to('SKIPPED');
+    new TradeLifecycle().to('SKIPPED');
     return { day: { ...day, skipped: 'NO_FILL_CANDLE' }, trade: null };
   }
-  const dir  = sig.direction === 'LONG' ? 1 : -1;
-  const risk = dir * (fill.open - sig.stopLevel);
-  if (risk <= 0) {
-    life.to('SKIPPED');
+  if (entryRisk(sig, fill.open) <= 0) {
+    new TradeLifecycle().to('SKIPPED');
     return { day: { ...day, skipped: 'ENTRY_BEYOND_STOP' }, trade: null };
   }
-  life.to('OPEN');
-  const trade = {
-    setup: setupId, date, direction: sig.direction,
-    orHigh: sig.orHigh, orLow: sig.orLow, rangePct: setup.rangePct, dayOpen: setup.dayOpen,
-    breakoutTs: setup.breakoutTs, pullbackTs: setup.pullbackTs,
-    signalTs: sig.signalTs, entryTs: fill.ts, entryPrice: fill.open,
-    stopLevel: sig.stopLevel, riskPts: round2(risk),
-    stopSignalTs: null, exitTs: null, exitPrice: null, exitReason: null,
-  };
+  const pos = new OrbPosition({
+    date, setup: summary, signal: sig, entryTs: fill.ts, entryPrice: fill.open,
+    costPoints, eodMin, exitRule: opts.exitRule,
+  });
 
-  // 3. Manage the position from the fill candle onward
-  const rule = opts.exitRule
-    ? opts.exitRule({ date, setup: setupId, dir, entryPrice: fill.open, stopLevel: sig.stopLevel, risk })
-    : null;
-  for (let j = entryIdx; j < session.length && life.state === 'OPEN'; j++) {
-    const c = session[j];
-    if (candleMin(c) >= eodMin) {
-      life.to('CLOSED');
-      Object.assign(trade, { exitTs: c.ts, exitPrice: c.open, exitReason: 'EOD' });
-      break;
-    }
-    const hit = rule && rule.intrabar ? rule.intrabar(c) : null;
-    if (hit) {
-      life.to('CLOSED');
-      Object.assign(trade, { exitTs: c.ts, exitPrice: hit.price, exitReason: hit.reason });
-      break;
-    }
-    const stopHit = dir === 1 ? c.close < sig.stopLevel : c.close > sig.stopLevel;
-    const reason = stopHit ? 'STOP' : rule && rule.onClose ? rule.onClose(c) : null;
-    if (reason) {
-      life.to('PENDING_EXIT');
-      trade.stopSignalTs = c.ts;
-      const next = session[j + 1] || c;
-      life.to('CLOSED');
-      Object.assign(trade, {
-        exitTs: next.ts, exitPrice: next === c ? c.close : next.open, exitReason: reason,
-      });
-    }
+  // 3. Manage the position from the fill candle onward (shared with the live paper engine)
+  for (let j = entryIdx; j < session.length && pos.isOpen; j++) {
+    if (pos.onBarOpen(session[j].ts, session[j].open)) break;
+    pos.onCandleClose(session[j]);
   }
-  if (life.state === 'OPEN') {
-    const last = session[session.length - 1];
-    life.to('CLOSED');
-    Object.assign(trade, { exitTs: last.ts, exitPrice: last.close, exitReason: 'EOD_DATA_END' });
-  }
-
-  trade.grossPts = round2(dir * (trade.exitPrice - trade.entryPrice));
-  trade.netPts   = round2(trade.grossPts - costPoints);
-  trade.r        = round2(trade.netPts / trade.riskPts);
-  return { day, trade };
+  pos.endOfData(session[session.length - 1]);
+  return { day, trade: pos.trade };
 }
 
 /**

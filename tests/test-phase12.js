@@ -10,6 +10,11 @@
  *   6. Report statistics
  *   7. ORB API result building (filters, cost, day detail, query validation)
  *   8. Exit-rule hook and research rules (orb-exit-rules.js)
+ *   9. Live session minute builder (IST labels, session filter, gaps, partial bars)
+ *  10. Live engine = backtest (OrbLiveEngine vs simulateDay)
+ *  11. Paper runner on synthetic ticks (parity, idempotent journal, gap / restart recovery,
+ *      stale feed, reconcile)
+ *  12. Upstox feed decoding, paper API, Telegram text
  *
  * Uses an in-memory SQLite database — drishti.db is never touched.
  */
@@ -30,6 +35,17 @@ const {
 const { parseUpstoxCandles, monthChunks } = require('../data/upstox-history');
 const { buildBase, buildResults, buildDay, parseResultsQuery, BadRequest } = require('../api/orb-routes');
 const exitRules = require('../backtest/orb-exit-rules');
+const config    = require('../config');
+const EVENTS    = require('../core/events');
+const { SessionMinuteBuilder, labelToMs } = require('../data/session-minute-builder');
+const { OrbLiveEngine } = require('../strategies/orb/orb-live-engine');
+const { OrbPaperRunner, syntheticTicks } = require('../strategies/orb/orb-paper-runner');
+const { createPaperStore } = require('../journal/orb-paper-store');
+const { reconcileDay } = require('../backtest/orb-reconcile');
+const OrbPaperExecutor = require('../execution/orb-paper-executor');
+const { parseFeedMessage } = require('../data/sources/upstox-source');
+const paperApi = require('../api/orb-paper-routes');
+const { format: telegramText } = require('../notifications/telegram-notify');
 
 let passed = 0;
 let failed = 0;
@@ -493,10 +509,231 @@ section('5. Intraday data layer');
   assert(bars5.get(`${D} 09:24`).ema === 10015 && Math.abs(bars5.get(`${D} 09:29`).ema - (10030 * 2 / 3 + 10015 / 3)) < 1e-9,
     '5m EMA: SMA seed then 2/(n+1) smoothing');
 
+  t = sim({ '11:00': 10080, '11:30': 10066, '11:31': [10065, 10066, 10060, 10062] }, exitRules.giveback({ activatePct: 0.2, givebackPct: 0.5 }));
+  assert(t.exitReason === 'GIVEBACK', 'giveback activatePct 0.2: +25 ≥ 0.20% of 10055 (20.1), close +11 ≤ 50% → exit');
+  t = sim({ '11:00': 10070, '11:30': 10060 }, exitRules.giveback({ activatePct: 0.2, givebackPct: 0.5 }));
+  assert(t.exitReason === 'EOD', 'giveback activatePct 0.2 not armed at +15');
+
+  const fwd = exitRules.exitRuleFromConfig({ A: { rule: 'GIVEBACK', activatePct: 0.2, givebackPct: 0.5 }, B: null, C: null });
+  assert(fwd({ setup: 'A', dir: 1, entryPrice: 10055, risk: 75 }) !== null, 'forward config: A gets the giveback rule');
+  assert(fwd({ setup: 'B', dir: 1, entryPrice: 10055, risk: 75 }) === null, 'forward config: B keeps the baseline exit');
+  assert(exitRules.exitRuleFromConfig({ A: null, B: null }) === null, 'all-baseline config → no rule');
+  assertThrows(() => exitRules.exitRuleFromConfig({ A: { rule: 'NOPE' } }), 'unknown rule name → error');
+  assert(exitRules.exitRuleFromConfig(require('../config').ORB_FORWARD_EXITS) !== null, 'config.ORB_FORWARD_EXITS is valid');
+
   const pe = exitRules.prevDailyEma([
     { date: '2025-01-01', close: 100 }, { date: '2025-01-02', close: 110 }, { date: '2025-01-03', close: 130 },
   ], 2);
   assert(!pe.has('2025-01-02') && pe.get('2025-01-03') === 105, 'daily EMA for a date uses closes up to the previous day only');
+
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  section('9. Live session minute builder');
+  {
+    const L = '2025-01-06';
+    const at = (hhmm, sec = 0) => labelToMs(`${L} ${hhmm}`) + sec * 1000;
+    const b = new SessionMinuteBuilder({ startedAt: at('09:00') });
+    assert(b.onTick(at('09:14', 59.9), 1).ignored === 'OUT_OF_SESSION', 'tick at 09:14:59.9 ignored (pre-open)');
+    const first = b.onTick(at('09:15', 0.3), 100);
+    assert(first.opened && first.opened.ts === `${L} 09:15` && first.opened.open === 100 && !first.opened.partial, '09:15 bar opens on the first session tick, not partial');
+    b.onTick(at('09:15', 20), 104); b.onTick(at('09:15', 40), 98); b.onTick(at('09:15', 10), 99);
+    const roll = b.onTick(at('09:16', 0.5), 101);
+    assert(roll.closed && roll.closed.high === 104 && roll.closed.low === 98 && roll.closed.close === 98 && roll.closed.ticks === 4,
+      '09:15 closes on the first 09:16 tick; a late tick updates high/low but not the close');
+    assert(roll.opened.open === 101, 'the rollover tick is the next bar open (fill price)');
+    assert(b.onTick(at('09:15', 59), 50).ignored === 'OUT_OF_ORDER', 'tick for an earlier minute ignored');
+    const gap = b.onTick(at('09:19', 1), 102);
+    assert(gap.opened.gapBefore === 2, 'two silent minutes → gapBefore 2');
+    assert(!b.onTick(at('15:29', 59.9), 103).ignored, '15:29:59.9 accepted');
+    assert(b.onTick(at('15:30', 0), 103).ignored === 'OUT_OF_SESSION', '15:30:00 ignored');
+    assert(b.onTick(at('15:40'), 1).ignored === 'OUT_OF_SESSION' && b.onTick(at('16:00'), 1).ignored === 'OUT_OF_SESSION', 'post-close 15:40 / 16:00 ignored');
+    const fin = b.finalize();
+    assert(fin && fin.ts === `${L} 15:29` && b.finalize() === null, 'finalize closes the 15:29 bar once');
+    const mid = new SessionMinuteBuilder({ startedAt: at('10:00', 25) });
+    assert(mid.onTick(at('10:00', 26), 1).opened.partial === true, 'builder started mid-minute → first bar partial');
+    assert(mid.onTick(at('10:01', 0.2), 1).opened.partial === false, 'next minute is clean');
+  }
+
+  // Fixture days (all setups run on each)
+  const FIXTURES = {
+    'A long, giveback': makeDay(D, { ...A_OR, '10:30': 10050, '10:31': [10055, 10060, 10050, 10058], '11:00': 10120, '11:30': 10085 }),
+    'A fill beyond stop': makeDay(D, { ...A_OR, '10:30': 10050, '10:31': [9970, 9975, 9960, 9965] }),
+    'C short, stopped': makeDay(D, { ...C_OR, '09:20': 10015, '09:40': 9990, '10:00': 10012, '10:01': [10014, 10020, 10010, 10016] }),
+    'B retest long': makeDay(D, { ...B_OR, '09:50': 10025, '09:55': 10010, '10:00': 10030, '13:00': 10060 }),
+    'data gap in day': makeDay(D, { ...A_OR, '10:30': 10050, '12:00': 10090 }, { omit: ['10:31', '10:32', '11:00'] }),
+  };
+  const fwdRule = exitRules.exitRuleFromConfig(config.ORB_FORWARD_EXITS);
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  section('10. Live engine = backtest');
+  for (const [name, candles] of Object.entries(FIXTURES)) {
+    const e = new OrbLiveEngine({ date: D, costPoints: 4, exitRule: fwdRule });
+    const evs = [...e.replay(candles), ...e.endOfDay()];
+    const rows = Object.fromEntries(e.dayRows().map((r) => [r.setup, r]));
+    let ok = true;
+    for (const id of ['A', 'B', 'C']) {
+      const { day, trade } = simulateDay(D, candles, id, { costPoints: 4, exitRule: fwdRule });
+      const exit = evs.find((x) => x.type === 'EXIT' && x.setup === id);
+      if (JSON.stringify(exit ? exit.trade : null) !== JSON.stringify(trade)) ok = false;
+      if (JSON.stringify(rows[id]) !== JSON.stringify(day)) ok = false;
+    }
+    assert(ok, `${name}: engine trades and day rows identical to simulateDay (A, B, C)`);
+  }
+  {
+    const e = new OrbLiveEngine({ date: D, costPoints: 4 });
+    const evs = e.replay(FIXTURES['A fill beyond stop']);
+    assert(evs.some((x) => x.type === 'SKIPPED' && x.setup === 'A' && x.reason === 'ENTRY_BEYOND_STOP'), 'fill beyond stop → SKIPPED event');
+    const e2 = new OrbLiveEngine({ date: D, costPoints: 4 });
+    const evs2 = e2.replay(FIXTURES['C short, stopped']);
+    const order = evs2.filter((x) => x.setup === 'C' && ['SIGNAL', 'ENTRY', 'EXIT_PENDING', 'EXIT'].includes(x.type)).map((x) => x.type).join('>');
+    assert(order === 'SIGNAL>ENTRY>EXIT_PENDING>EXIT', `C event order SIGNAL > ENTRY > EXIT_PENDING > EXIT (${order})`);
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  section('11. Paper runner on synthetic ticks');
+  const busLog = () => { const emitted = []; return { emitted, emit: (ev, p) => emitted.push({ ev, p }) }; };
+  const newStore = () => createPaperStore(new Database(':memory:'));
+  /**
+   * Drives a runner through `candles` as ticks. opts: { store, bus, startAt 'HH:MM:SS', dropMinutes [],
+   * fetch(clock) → candles, until 'HH:MM', finish }
+   */
+  async function drive(candles, opts = {}) {
+    const store = opts.store || newStore();
+    const bus = opts.bus || busLog();
+    let clock = opts.startAt ? labelToMs(`${D} ${opts.startAt.slice(0, 5)}`) + Number(opts.startAt.slice(6) || 0) * 1000 : labelToMs(`${D} 09:00`);
+    const runner = new OrbPaperRunner({
+      store, bus, executor: new OrbPaperExecutor(), costPoints: 4, exitRule: fwdRule, version: 'test', log: () => {},
+      now: () => clock,
+      fetchIntraday: opts.fetch ? async () => opts.fetch(clock) : async () => candles.filter((c) => labelToMs(c.ts) + 60000 <= clock),
+    });
+    await runner.startDay(D);
+    for (const c of candles) {
+      if (opts.until && c.ts.slice(11) >= opts.until) break;
+      for (const [ms, p] of syntheticTicks(c, labelToMs)) {
+        if (ms < clock) continue;
+        if ((opts.dropMinutes || []).includes(c.ts.slice(11))) continue;
+        clock = ms;
+        runner.onTick({ symbol: 'NIFTY', ltp: p, timestamp: ms });
+      }
+    }
+    await runner.idle();
+    if (opts.finish !== false) { clock = labelToMs(`${D} 15:30`) + 5000; await runner.finishDay(); }
+    return { store, bus, runner, setClock: (ms) => { clock = ms; } };
+  }
+  const strip = (t) => t && (({ status, recovered, signalClose, orderId, ...x }) => x)(t);
+  const paperVsBacktest = (store, candles) => ['A', 'B', 'C'].every((id) => {
+    const p = store.trades('test').find((t) => t.setup === id);
+    const { trade } = simulateDay(D, candles, id, { costPoints: 4, exitRule: fwdRule });
+    return JSON.stringify(strip(p) || null) === JSON.stringify(trade);
+  });
+
+  for (const [name, candles] of Object.entries(FIXTURES)) {
+    const { store } = await drive(candles);
+    assert(paperVsBacktest(store, candles), `${name}: ticks → paper trades identical to the backtest`);
+  }
+  {
+    const candles = FIXTURES['A long, giveback'];
+    const { store, bus } = await drive(candles);
+    const t = store.trades('test')[0];
+    assert(t.status === 'CLOSED' && t.exitReason === 'GIVEBACK' && !t.recovered && t.orderId, 'A trade closed by GIVEBACK, not recovered, has a paper order id');
+    assert(bus.emitted.filter((x) => x.ev === EVENTS.ORB_ENTRY_FILLED).length === 1 && bus.emitted.filter((x) => x.ev === EVENTS.ORB_EXIT_FILLED).length === 1,
+      'one ORB_ENTRY_FILLED and one ORB_EXIT_FILLED emitted');
+    const live = store.liveCandles('NIFTY', D);
+    assert(live.length === 375 && live.every((c) => c.source === 'WS' && !c.partial), '375 live WS candles stored, none partial');
+    const again = await drive(candles, { store, bus: busLog() });
+    assert(again.bus.emitted.length === 0, 'replaying the same day on the same store emits nothing (journal is idempotent)');
+    assert(store.events(D, 'test').length > 0 && store.days(D, 'test').length === 3, 'events and 3 day rows recorded');
+  }
+  {
+    const candles = FIXTURES['A long, giveback'];
+    const { store, bus } = await drive(candles, { dropMinutes: ['10:30', '10:31', '10:32'] });
+    const t = store.trades('test').find((x) => x.setup === 'A');
+    assert(paperVsBacktest(store, candles), 'feed gap over signal + fill minutes → recovered from REST, trade identical to backtest');
+    assert(t.recovered === true, 'trade filled on a backfilled minute is marked recovered');
+    assert(store.liveCandles('NIFTY', D).filter((c) => c.source === 'REST').length === 3, 'the 3 missing minutes stored as REST candles');
+    assert(bus.emitted.some((x) => x.ev === EVENTS.ORB_ENTRY_FILLED && x.p.recovered), 'entry alert flagged recovered');
+  }
+  {
+    const candles = FIXTURES['A long, giveback'];
+    const first = await drive(candles, { until: '10:45', finish: false });
+    const { store } = await drive(candles, { store: first.store, startAt: '11:05:20' });
+    assert(paperVsBacktest(store, candles), 'restart mid-day (down 10:45–11:05:20) → day rebuilt, trades identical to backtest');
+    assert(store.liveCandles('NIFTY', D).length === 375, 'all 375 minutes present after restart recovery');
+  }
+  {
+    const candles = FIXTURES['A long, giveback'];
+    let calls = 0;
+    const { store } = await drive(candles, {
+      startAt: '10:20:30',
+      fetch: (clock) => { calls++; if (calls === 1) throw new Error('HTTP 503'); return candles.filter((c) => labelToMs(c.ts) + 60000 <= clock); },
+    });
+    assert(calls >= 2 && paperVsBacktest(store, candles), 'REST failure during recovery → retried at the next bar, trades still identical');
+  }
+  {
+    const candles = FIXTURES['A long, giveback'];
+    const { runner, bus, setClock } = await drive(candles, { until: '11:10', finish: false });
+    setClock(labelToMs(`${D} 11:10`) + 25000);
+    runner.checkClock();
+    assert(!bus.emitted.some((x) => x.ev === EVENTS.FEED_STALE), 'no FEED_STALE 25 s after the last tick');
+    setClock(labelToMs(`${D} 11:10`) + 31000);
+    runner.checkClock(); runner.checkClock();
+    assert(bus.emitted.filter((x) => x.ev === EVENTS.FEED_STALE).length === 1, 'FEED_STALE once after 30 s of silence');
+    assert(bus.emitted.some((x) => x.ev === EVENTS.ORB_BREAKER_WARNING && x.p.reason === 'FEED_DOWN_WITH_POSITION'), 'open position during the silence → breaker warning (log-only)');
+  }
+  {
+    const candles = FIXTURES['C short, stopped'];
+    const { runner, store } = await drive(candles);
+    let r = await runner.reconcile();
+    assert(r.ok && r.candles.matched === 375 && r.trades.every((t) => t.match), 'reconcile: identical official candles → all match');
+    runner.fetchIntraday = async () => candles.map((c) => (c.ts.endsWith('12:00') ? { ...c, high: c.high + 3 } : c));
+    r = await runner.reconcile();
+    assert(!r.ok && r.candles.mismatched.length === 1 && r.candles.mismatched[0].ts === `${D} 12:00`, 'reconcile flags the one official candle that differs');
+    assert(store.getReconcile(D, 'test') && /Candles: 374\/375/.test(store.getReconcile(D, 'test').summary), 'reconcile result stored with a summary');
+    const r2 = reconcileDay({ date: D, live: candles.map((c) => ({ ...c, source: 'WS' })), official: candles, paperTrades: [], costPoints: 4 });
+    assert(!r2.ok && r2.trades.find((t) => t.setup === 'C').diffs[0] === 'PAPER_HAS_NO_TRADE', 'missing paper trade is reported');
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  section('12. Upstox feed decoding, paper API, Telegram text');
+  {
+    const protobuf = require('protobufjs');
+    const root = await protobuf.load(path.join(__dirname, '..', 'data', 'sources', 'proto', 'MarketDataFeedV3.proto'));
+    const FR = root.lookupType('com.upstox.marketdatafeederv3udapi.rpc.proto.FeedResponse');
+    const ltt = labelToMs(`${D} 10:00`) + 1500;
+    const buf = FR.encode(FR.fromObject({
+      type: 1, currentTs: ltt,
+      feeds: { 'NSE_INDEX|Nifty 50': { fullFeed: { indexFF: {
+        ltpc: { ltp: 24123.45, ltt, cp: 24000 },
+        marketOHLC: { ohlc: [{ interval: '1d', open: 1, high: 2, low: 0.5, close: 1.5, ts: ltt }, { interval: 'I1', open: 24120, high: 24125, low: 24110, close: 24123.45, ts: labelToMs(`${D} 10:00`) }] },
+      } } }, 'NSE_INDEX|Nifty Bank': { ltpc: { ltp: 50000, ltt } } },
+    })).finish();
+    const msg = FR.toObject(FR.decode(buf), { enums: String, longs: Number });
+    const out = parseFeedMessage(msg, { 'NSE_INDEX|Nifty 50': 'NIFTY' });
+    assert(out.ticks.length === 1 && out.ticks[0].symbol === 'NIFTY' && out.ticks[0].ltp === 24123.45 && out.ticks[0].timestamp === ltt,
+      'protobuf full index feed → one NIFTY tick with exchange ltt; unsubscribed key ignored');
+    assert(out.ticks[0].exchangeBar && out.ticks[0].exchangeBar.open === 24120, 'Upstox I1 candle carried as exchangeBar');
+    const info = FR.toObject(FR.decode(FR.encode(FR.fromObject({ type: 2, marketInfo: { segmentStatus: { NSE_INDEX: 2 } } })).finish()), { enums: String, longs: Number });
+    assert(parseFeedMessage(info, {}).status.NSE_INDEX === 'NORMAL_OPEN', 'market_info → segment status NORMAL_OPEN');
+    const ltpcOnly = parseFeedMessage({ feeds: { 'NSE_INDEX|Nifty 50': { ltpc: { ltp: 1, ltt: 5 } } } }, { 'NSE_INDEX|Nifty 50': 'NIFTY' });
+    assert(ltpcOnly.ticks[0].exchangeBar === null, 'ltpc-mode tick has no exchangeBar');
+  }
+  {
+    const { store } = await drive(FIXTURES['A long, giveback']);
+    store.setStatus({ version: 'test', phase: 'LIVE', date: D, setups: [] });
+    const st = paperApi.buildStatus(store, 'test');
+    assert(st.online === true && st.status.phase === 'LIVE', 'status: fresh heartbeat → online');
+    assert(paperApi.buildStatus(store, 'test', Date.now() + 11000).online === false, 'status: heartbeat older than 10 s → offline');
+    const day = paperApi.buildDay(store, 'test', D);
+    assert(day.candles.length === 375 && day.setups.A.trade && day.setups.A.trade.exitReason === 'GIVEBACK' && day.events.length > 0, 'day: candles, setup records with trade, events');
+    const h = paperApi.buildHistory(store, 'test');
+    assert(h.summary.combined.trades === store.trades('test').length && h.days[0].date === D && h.equity.length === 1, 'history: summary, per-day row, equity');
+  }
+  {
+    const trade = { direction: 'LONG', entryPrice: 10055, entryTs: `${D} 10:31`, stopLevel: 9980, riskPts: 75, exitReason: 'GIVEBACK', exitPrice: 10084, exitTs: `${D} 11:31`, netPts: 25, r: 0.33 };
+    assert(/Setup A LONG @ 10055 \(10:31\)/.test(telegramText(EVENTS.ORB_ENTRY_FILLED, { setup: 'A', trade, version: 'v' })), 'Telegram entry text');
+    assert(/exit GIVEBACK @ 10084/.test(telegramText(EVENTS.ORB_EXIT_FILLED, { setup: 'A', trade, version: 'v' })) && telegramText(EVENTS.ORB_SIGNAL, {}) === null,
+      'Telegram exit text; no message for plain signals');
+  }
 
   console.log(`\n${'═'.repeat(64)}\n  Phase 12: ${passed} passed, ${failed} failed\n`);
   process.exit(failed ? 1 : 0);

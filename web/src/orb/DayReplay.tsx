@@ -7,9 +7,9 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { fetchDay, type DayRow, type DaySetupRecord, type Meta, type SetupId } from '../api/orb';
+import { fetchDay, type DayRow, type Meta, type SetupId } from '../api/orb';
 import { CandleChart } from '../charts/CandleChart';
-import type { ChartBox, ChartLevel, ChartMarker, ChartPriceLine } from '../charts/types';
+import { buildOverlay } from './overlay';
 import { explainOutcome, fmt, SETUP_COLOR, SETUP_IDS, SETUP_LABEL, shortOutcome, signClass, weekdayName } from './format';
 
 export interface ReplayTarget {
@@ -24,60 +24,6 @@ interface Props {
   days: DayRow[];
   target: ReplayTarget | null;
   onTarget: (t: ReplayTarget) => void;
-}
-
-const hexA = (hex: string, a: number) => {
-  const n = parseInt(hex.slice(1), 16);
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
-};
-
-/** Generic chart inputs for one setup's day record. */
-function buildOverlay(rec: DaySetupRecord, orEnd: string, lastTs: string) {
-  const color = SETUP_COLOR[rec.setup];
-  const markers: ChartMarker[] = [];
-  const priceLines: ChartPriceLine[] = [];
-  const boxes: ChartBox[] = [];
-  const levels: ChartLevel[] = [];
-  const t = rec.trade;
-  if (rec.orHigh == null || rec.orLow == null) return { markers, priceLines, boxes, levels };
-
-  const orEndTs = `${rec.date} ${orEnd}`;
-  boxes.push({
-    fromTs: `${rec.date} 09:15`, toTs: orEndTs, high: rec.orHigh, low: rec.orLow,
-    fill: hexA(color, 0.1), border: color,
-    label: `OR ${rec.setup} 09:15–${orEnd}${rec.rangePct != null ? ` · ${rec.rangePct.toFixed(2)}%` : ''}`,
-  });
-  const stopSide = t ? (t.direction === 'LONG' ? 'low' : 'high') : null;
-  priceLines.push({ price: rec.orHigh, color: stopSide === 'high' ? '#dc2626' : color, title: stopSide === 'high' ? 'OR H · SL' : 'OR H', style: 'dashed' });
-  priceLines.push({ price: rec.orLow, color: stopSide === 'low' ? '#dc2626' : color, title: stopSide === 'low' ? 'OR L · SL' : 'OR L', style: 'dashed' });
-  levels.push({ fromTs: orEndTs, toTs: lastTs, price: rec.orHigh, color: hexA(color, 0.5), dashed: true });
-  levels.push({ fromTs: orEndTs, toTs: lastTs, price: rec.orLow, color: hexA(color, 0.5), dashed: true });
-
-  if (rec.breakoutTs) {
-    const up = rec.breakoutSide === 'UP';
-    markers.push({ ts: rec.breakoutTs, position: up ? 'above' : 'below', shape: 'circle', color: '#f59e0b', text: 'BO' });
-  }
-  if (rec.pullbackTs) {
-    markers.push({ ts: rec.pullbackTs, position: rec.breakoutSide === 'UP' ? 'below' : 'above', shape: 'circle', color: '#64748b', text: 'PB' });
-  }
-  if (t) {
-    const long = t.direction === 'LONG';
-    markers.push({
-      ts: t.signalTs, position: long ? 'below' : 'above', shape: long ? 'arrowUp' : 'arrowDown',
-      color, text: long ? 'Signal ▲' : 'Signal ▼',
-    });
-    markers.push({ ts: t.entryTs, position: 'atPrice', price: t.entryPrice, shape: 'circle', color: '#0f172a', text: `Fill ${fmt(t.entryPrice, 2)}` });
-    levels.push({ fromTs: t.entryTs, toTs: t.exitTs, price: t.stopLevel, color: '#dc2626', width: 2, label: `SL ${fmt(t.stopLevel, 2)}` });
-    if (t.stopSignalTs) {
-      markers.push({ ts: t.stopSignalTs, position: long ? 'below' : 'above', shape: 'square', color: '#dc2626', text: 'SL close' });
-    }
-    markers.push({
-      ts: t.exitTs, position: 'atPrice', price: t.exitPrice, shape: 'square',
-      color: t.netPts > 0 ? '#16a34a' : '#dc2626',
-      text: `Exit ${t.exitReason} ${t.netPts > 0 ? '+' : ''}${fmt(t.netPts)}`,
-    });
-  }
-  return { markers, priceLines, boxes, levels };
 }
 
 export function DayReplay({ meta, symbol, cost, days, target, onTarget }: Props) {

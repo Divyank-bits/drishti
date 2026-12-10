@@ -67,6 +67,27 @@ Result at cost 4 (combined A+B+C, PF IS → OOS; baseline 1.20 → 1.10, 2026 ne
   not a clean OOS test; B's range cut fails OOS; it does not fix 2026 (net +163) without the 1b exit.
 - Caveat: 1b's 50-pt activation is a smaller % move as NIFTY rose (~0.29% at 17k → ~0.19% at 26k).
 
+## Forward-test config (locked 2026-12-11, `ORB_FORWARD_VERSION = 'fwd-2026-12-11'`)
+
+- A: giveback 50% once peak close profit ≥ **0.20% of entry** (`activatePct`, scales with NIFTY level)
+- B, C: baseline exit (OR stop on close / 15:29)
+- Reference run at cost 4 (not a selection step): A PF IS 1.15 → 1.31, OOS 1.09 → 1.41;
+  all setups IS 1.20 → 1.25, OOS 1.10 → 1.20, 2026 net −103 → +1,254.
+
+## Step 4 — live paper runner (Upstox feed) ✅ built, awaiting first live session
+
+- Feed: `data/sources/upstox-source.js` — direct WebSocket + protobuf, `UPSTOX_ANALYTICS_TOKEN`,
+  reconnect with backoff (re-authorize each time). Ticks outside 09:15:00–15:29:59 IST ignored.
+- Same code path as the backtest: `OrbPosition` (shared trade management) + `OrbLiveEngine`.
+  Verified: all 1,410 trades on 1,218 stored days identical through ticks → bars → engine → DB.
+- Fill = first tick of the next minute (= that bar's open). Recovery on gap / restart / reconnect:
+  backfill from the same-day REST endpoint and replay the day; the event journal is idempotent.
+- Breakers log-only; Telegram send-only; daily reconcile vs Upstox official candles at 15:40.
+- `live_candles` is a separate table from `intraday_candles` (official) so syncs never overwrite either.
+- To verify on the first live day: tick rate, I1 candle semantics, REST intraday latency
+  (`npm run orb:smoke`), then the 15:40 reconcile.
+- holidays.json has no 2026 dates: on a holiday the runner connects and sees no session ticks.
+
 ## Later (not in Step 1 or 2)
 
 - Live: Upstox WebSocket 1m feed → same setup machines; executor adapters for Upstox / Zerodha Kite

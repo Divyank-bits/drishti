@@ -173,6 +173,25 @@ const config = {
   },
   ORB_UPSTOX_HISTORY_START: '2022-01-01', // Upstox 1m index history begins Jan 2022 (verified)
 
+  // Forward test (paper trading) exits — locked 2026-12-11 after the orb-optimize.js study.
+  // A: give back 50% of peak close profit once up 0.20% of entry (scales with NIFTY level).
+  // B, C: baseline exit (OR stop on close / 15:29). Change only with a new FORWARD_VERSION.
+  ORB_FORWARD_VERSION: 'fwd-2026-12-11',
+  ORB_FORWARD_EXITS: {
+    A: { rule: 'GIVEBACK', activatePct: 0.20, givebackPct: 0.5 },
+    B: null,
+    C: null,
+  },
+
+  // Live paper runner (orb-paper.js)
+  UPSTOX_FEED_MODE: 'full',              // 'full' adds Upstox's own 1m candle (I1) for cross-checks
+  FEED_STALE_SECONDS: 30,                // no in-session tick this long → FEED_STALE, entries held
+  ORB_PAPER_SYMBOL: 'NIFTY',
+  ORB_PAPER_COST_POINTS: 4,              // round-trip cost used for paper net P&L (matches the study)
+  ORB_PAPER_CONNECT_AT: '09:05',         // IST, trading days only
+  ORB_PAPER_DISCONNECT_AT: '15:35',
+  ORB_PAPER_RECONCILE_AT: '15:40',       // compare live candles/trades with Upstox's official 1m candles
+
   // ── Anti-Hunt Config Knobs (Pre-Phase 5) ──────────────────────────────────
   // When false, Rule 3 volume gate is skipped — required when DATA_SOURCE=NSE (volume is always 0)
   ANTI_HUNT_VOLUME_REQUIRED: process.env.ANTI_HUNT_VOLUME_REQUIRED !== 'false',
@@ -198,6 +217,7 @@ const config = {
   DHAN_CLIENT_ID: process.env.DHAN_CLIENT_ID || null,
   DHAN_ACCESS_TOKEN: process.env.DHAN_ACCESS_TOKEN || null,
   ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY || null,
+  UPSTOX_ANALYTICS_TOKEN: process.env.UPSTOX_ANALYTICS_TOKEN || null, // 1-year read-only; live feed
   TELEGRAM_BOT_TOKEN: process.env.TELEGRAM_BOT_TOKEN || null,
   TELEGRAM_CHAT_ID: process.env.TELEGRAM_CHAT_ID || null,
   TELEGRAM_AUTHORIZED_USER_IDS: process.env.TELEGRAM_AUTHORIZED_USER_IDS

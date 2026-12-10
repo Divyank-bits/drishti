@@ -91,6 +91,19 @@ module.exports = Object.freeze({
   SWING_TRADE_ENTERED:    'SWING_TRADE_ENTERED',
   SWING_TRADE_EXITED:     'SWING_TRADE_EXITED',
 
+  // ── Phase 12 — Live feed + ORB paper trading ─────────────────────────────
+  MARKET_STATUS:       'MARKET_STATUS',        // feed reported exchange segment status
+  FEED_STALE:          'FEED_STALE',           // no in-session tick for FEED_STALE_SECONDS
+  FEED_RESUMED:        'FEED_RESUMED',         // ticks flowing again after FEED_STALE
+  ORB_SETUP_STATE:     'ORB_SETUP_STATE',      // setup machine changed state
+  ORB_SIGNAL:          'ORB_SIGNAL',           // setup signalled on a candle close
+  ORB_ENTRY_FILLED:    'ORB_ENTRY_FILLED',     // paper entry at the next bar's open
+  ORB_ENTRY_SKIPPED:   'ORB_ENTRY_SKIPPED',    // signal not filled (no fill bar / beyond stop)
+  ORB_EXIT_PENDING:    'ORB_EXIT_PENDING',     // exit triggered on a close, fills next open
+  ORB_EXIT_FILLED:     'ORB_EXIT_FILLED',      // paper exit filled
+  ORB_BREAKER_WARNING: 'ORB_BREAKER_WARNING',  // circuit-breaker condition met (log-only in paper)
+  ORB_RECONCILED:      'ORB_RECONCILED',       // end-of-day paper vs backtest comparison done
+
   // ── System ───────────────────────────────────────────────────────────────
   SYSTEM_READY:        'SYSTEM_READY',
   DAILY_SUMMARY:       'DAILY_SUMMARY',

@@ -6,6 +6,7 @@
  *   GET /api/orb/results?symbol&cost&setups&directions&from&to&weekdays
  *                                           — filtered trades, summaries, breakdowns, equity, day list
  *   GET /api/orb/day?symbol&date&cost       — one day's 1m candles + every setup's day record / trade
+ *   /api/orb/paper/*                        — live paper runner (api/orb-paper-routes.js)
  *
  * The backtest runs once per symbol at zero cost and is cached until the stored candles change;
  * cost and filters are applied per request (cost only moves net points and R).
@@ -188,6 +189,8 @@ function handle(fn) {
     }
   };
 }
+
+router.use('/paper', require('./orb-paper-routes').router);
 
 router.get('/meta', handle((req, res) => {
   res.json({

@@ -142,7 +142,20 @@ sync-daily.js                  ← CLI: sync daily candles from NSE CM Bhavcopy 
 sync-intraday.js               ← Phase 12 CLI: --upstox | --csv | --coverage
 orb-backtest.js                ← Phase 12 CLI: ORB backtest report (+ --json export)
 orb-optimize.js                ← Phase 12 research CLI: exit rules / filters, IS 2022–2024 vs OOS 2025–2026
-backtest/orb-exit-rules.js     ← Phase 12 research: giveback, 5m EMA trail, breakeven, targets, EMA inputs
+backtest/orb-exit-rules.js     ← Phase 12 research: giveback, 5m EMA trail, breakeven, targets, EMA inputs;
+                                  exitRuleFromConfig() builds the locked forward exits (ORB_FORWARD_EXITS)
+backtest/orb-reconcile.js      ← Phase 12: end-of-day paper vs official candles / backtest comparison
+strategies/orb/orb-position.js ← Phase 12: one open trade, fill → exit (shared by backtester and live engine)
+strategies/orb/orb-live-engine.js ← Phase 12: one day of setups A/B/C driven bar by bar (pure)
+strategies/orb/orb-paper-runner.js ← Phase 12: ticks → bars → engine → paper store, gap/restart recovery
+data/sources/upstox-source.js  ← Phase 12: Upstox Market Data Feed V3 (WebSocket + protobuf, analytics token)
+data/session-minute-builder.js ← Phase 12: IST 1m bars from ticks, 09:15:00–15:29:59 only
+journal/orb-paper-store.js     ← Phase 12: live_candles + orb_paper_* tables in drishti.db
+execution/orb-paper-executor.js ← Phase 12: paper OrderExecutor for the ORB runner
+notifications/telegram-notify.js ← Phase 12: send-only Telegram alerts (no polling)
+api/orb-paper-routes.js        ← Phase 12: /api/orb/paper/{status,day,history}
+orb-paper.js                   ← Phase 12 CLI: live paper runner (scheduler) | --now | --replay DATE | --reconcile
+orb-feed-smoke.js              ← Phase 12 CLI: watch live ticks, compare our 1m candles with Upstox's
 
 /api
   orb-routes.js                ← Phase 12: /api/orb/{meta,results,day} (mounted by report-server.js)
@@ -193,6 +206,10 @@ npm run orb:backtest                                      # all setups, all stor
 node orb-backtest.js --setups A,B --from 2024-01-01 --cost 4 --json backtest-results/orb.json
 npm run test:phase12
 npm run orb:optimize                                      # exit-rule / filter study, IS vs OOS, cost 4
+npm run orb:smoke                                         # at/after 09:15 IST: 2 min of live ticks vs Upstox 1m candles
+npm run orb:paper                                         # live paper runner (leave running; 09:05–15:35 IST)
+node orb-paper.js --replay 2026-12-09                     # replay a stored day through the live path (no network)
+node orb-paper.js --reconcile 2026-12-11                  # re-run the end-of-day check
 
 # Phase 12 — ORB web UI (report server on :3000 by default; set REPORT_PORT if index.js already holds it)
 npm run web:install                                       # once: install /web dependencies
