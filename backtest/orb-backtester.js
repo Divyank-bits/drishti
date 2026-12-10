@@ -9,6 +9,12 @@
  *           the last candle's close (exitReason 'EOD_DATA_END').
  *   P&L   : index points, gross and net of a round-trip cost; R = net points / initial risk,
  *           where risk = |entry − stop level|.
+ *
+ *   Optional exit rule (opts.exitRule, used by orb-optimize.js): a factory called once per trade
+ *   with { date, setup, dir, entryPrice, stopLevel, risk } that returns an object with
+ *     intrabar(c) → { price, reason } | null   resting order filled inside candle c (checked first)
+ *     onClose(c)  → reason | null              close-based exit, filled at the next candle's open
+ *   The OR stop and the 15:29 square-off always apply. Without a rule, behaviour is unchanged.
  */
 
 'use strict';
@@ -54,7 +60,7 @@ function groupByDay(candles) {
  * @param {string} date
  * @param {Array} candles — that day's 1m candles, ascending
  * @param {'A'|'B'|'C'} setupId
- * @param {object} [opts] — { costPoints, eodExit, setupOverrides }
+ * @param {object} [opts] — { costPoints, eodExit, setupOverrides, exitRule }
  * @returns {{ day: object, trade: object|null }}
  */
 function simulateDay(date, candles, setupId, opts = {}) {
@@ -99,6 +105,9 @@ function simulateDay(date, candles, setupId, opts = {}) {
   };
 
   // 3. Manage the position from the fill candle onward
+  const rule = opts.exitRule
+    ? opts.exitRule({ date, setup: setupId, dir, entryPrice: fill.open, stopLevel: sig.stopLevel, risk })
+    : null;
   for (let j = entryIdx; j < session.length && life.state === 'OPEN'; j++) {
     const c = session[j];
     if (candleMin(c) >= eodMin) {
@@ -106,14 +115,21 @@ function simulateDay(date, candles, setupId, opts = {}) {
       Object.assign(trade, { exitTs: c.ts, exitPrice: c.open, exitReason: 'EOD' });
       break;
     }
+    const hit = rule && rule.intrabar ? rule.intrabar(c) : null;
+    if (hit) {
+      life.to('CLOSED');
+      Object.assign(trade, { exitTs: c.ts, exitPrice: hit.price, exitReason: hit.reason });
+      break;
+    }
     const stopHit = dir === 1 ? c.close < sig.stopLevel : c.close > sig.stopLevel;
-    if (stopHit) {
+    const reason = stopHit ? 'STOP' : rule && rule.onClose ? rule.onClose(c) : null;
+    if (reason) {
       life.to('PENDING_EXIT');
       trade.stopSignalTs = c.ts;
       const next = session[j + 1] || c;
       life.to('CLOSED');
       Object.assign(trade, {
-        exitTs: next.ts, exitPrice: next === c ? c.close : next.open, exitReason: 'STOP',
+        exitTs: next.ts, exitPrice: next === c ? c.close : next.open, exitReason: reason,
       });
     }
   }
@@ -132,7 +148,7 @@ function simulateDay(date, candles, setupId, opts = {}) {
 /**
  * Runs the selected setups over every day in `candles`.
  * @param {Array} candles — 1m candles, ascending by ts (any number of days)
- * @param {object} [opts] — { setups: ['A','B','C'], costPoints, eodExit, minSessionEnd, setupOverrides: { A:{…} } }
+ * @param {object} [opts] — { setups: ['A','B','C'], costPoints, eodExit, minSessionEnd, exitRule, setupOverrides: { A:{…} } }
  *   Days whose data ends before minSessionEnd (special / Muhurat sessions) are recorded as
  *   DATA_GAP / SHORT_SESSION and not traded.
  * @returns {{ days: Array, trades: Array }}
@@ -151,6 +167,7 @@ function runBacktest(candles, opts = {}) {
       const { day, trade } = simulateDay(date, dayCandles, id, {
         costPoints:     opts.costPoints,
         eodExit:        opts.eodExit,
+        exitRule:       opts.exitRule,
         setupOverrides: opts.setupOverrides && opts.setupOverrides[id],
       });
       days.push(day);

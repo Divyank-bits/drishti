@@ -51,6 +51,22 @@ Implementation choices (not in the spec, made here — revisit if wrong):
 - [x] `tests/test-phase12.js` section 7 — API result building and validation (110 tests total)
 - [x] Verified in the browser: numbers match the CLI for cost 4/6/8 and filter combinations
 
+## Step 3 — exit-rule / filter study (`orb-optimize.js`) ✅
+
+Guardrails: IS 2022-01-03 → 2024-12-31, OOS 2025-01-01 → 2026-12-09 (+ 2026 alone), cost 4 pts.
+A tweak that improves IS profit factor but lowers OOS profit factor is rejected. "Best exit" for the
+pruned portfolio is chosen on IS only. Simulator change: optional `exitRule` hook in
+`simulateDay` (no effect when absent — baseline verified identical).
+
+Result at cost 4 (combined A+B+C, PF IS → OOS; baseline 1.20 → 1.10, 2026 net −103):
+- PASS: **1b giveback 50% after +50 pts** — 1.27 → 1.16, OOS max DD 2,496 → 1,802, 2026 net +1,693.
+  Per setup it only helps A (1.15 → 1.32 IS, 1.09 → 1.35 OOS); it weakens B and C out-of-sample.
+- WORSE / REJECT: giveback after +0.75R, breakeven (+0.75R rejected, +1.0R worse), targets 1R/1.5R/2R,
+  5m EMA9 trail, daily EMA20 trend filter (OOS PF 0.97).
+- Pruned portfolio (A long, B 0.25–0.5%, C ≤ 0.25%): OOS PF 1.23 but chosen from full-period data, so
+  not a clean OOS test; B's range cut fails OOS; it does not fix 2026 (net +163) without the 1b exit.
+- Caveat: 1b's 50-pt activation is a smaller % move as NIFTY rose (~0.29% at 17k → ~0.19% at 26k).
+
 ## Later (not in Step 1 or 2)
 
 - Live: Upstox WebSocket 1m feed → same setup machines; executor adapters for Upstox / Zerodha Kite

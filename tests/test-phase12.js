@@ -9,6 +9,7 @@
  *   5. Intraday data layer (timestamp parsing, CSV import, Upstox parsing, month chunks)
  *   6. Report statistics
  *   7. ORB API result building (filters, cost, day detail, query validation)
+ *   8. Exit-rule hook and research rules (orb-exit-rules.js)
  *
  * Uses an in-memory SQLite database — drishti.db is never touched.
  */
@@ -28,6 +29,7 @@ const {
 } = require('../data/intraday-candles');
 const { parseUpstoxCandles, monthChunks } = require('../data/upstox-history');
 const { buildBase, buildResults, buildDay, parseResultsQuery, BadRequest } = require('../api/orb-routes');
+const exitRules = require('../backtest/orb-exit-rules');
 
 let passed = 0;
 let failed = 0;
@@ -444,6 +446,57 @@ section('5. Intraday data layer');
   assertThrows(() => parseResultsQuery({ cost: '-1' }), 'negative cost → error');
   assertThrows(() => parseResultsQuery({ from: '06/01/2025' }), 'bad date format → error');
   try { parseResultsQuery({ weekdays: '9' }); } catch (e) { assert(e instanceof BadRequest, 'validation errors are BadRequest (HTTP 400)'); }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  section('8. Exit-rule hook and research rules');
+  // Setup A LONG: fill 10:31 @ 10055, stop 9980, risk 75
+  const LONG_DAY = { ...A_OR, '10:30': 10050, '10:31': [10055, 10060, 10050, 10058] };
+  const sim = (bars, rule) => simulateDay(D, makeDay(D, { ...LONG_DAY, ...bars }), 'A', { costPoints: 0, exitRule: rule }).trade;
+
+  const plain = simulateDay(D, makeDay(D, LONG_DAY), 'A', { costPoints: 0 }).trade;
+  const nullRule = sim({}, () => ({ intrabar: () => null, onClose: () => null }));
+  assert(JSON.stringify(plain) === JSON.stringify(nullRule), 'a rule that never fires leaves the trade unchanged');
+
+  let t = sim({ '11:00': [10100, 10140, 10095, 10120] }, exitRules.target({ r: 1 }));
+  assert(t.exitReason === 'TARGET' && t.exitTs === `${D} 11:00` && t.exitPrice === 10130, 'target 1R fills at entry + risk (10130) inside the candle');
+  t = sim({ '11:00': [10150, 10160, 10140, 10155] }, exitRules.target({ r: 1 }));
+  assert(t.exitPrice === 10150, 'target gapped through → fills at the open (10150)');
+  t = sim({ '11:00': [10058, 10140, 9970, 9975] }, exitRules.target({ r: 1 }));
+  assert(t.exitReason === 'TARGET', 'target touched intrabar wins over a stop close on the same candle');
+
+  t = sim({ '11:00': 10120, '11:30': 10085, '11:31': [10084, 10086, 10080, 10082] }, exitRules.giveback({ activateR: 0.75, givebackPct: 0.5 }));
+  assert(t.exitReason === 'GIVEBACK' && t.stopSignalTs === `${D} 11:30` && t.exitPrice === 10084,
+    'giveback: peak +65 (≥ 0.75R), close at +30 (≤ 50%) → exit next open');
+  t = sim({ '11:00': 10100, '11:30': 10070 }, exitRules.giveback({ activateR: 0.75, givebackPct: 0.5 }));
+  assert(t.exitReason === 'EOD', 'giveback not armed below +0.75R (peak +45)');
+  t = sim({ '11:00': 10110, '11:30': 10080 }, exitRules.giveback({ activatePts: 50, givebackPct: 0.5 }));
+  assert(t.exitReason === 'GIVEBACK', 'giveback with a +50 pt activation');
+
+  t = sim({ '11:00': 10120, '11:30': 10058 }, exitRules.breakeven({ activateR: 0.75, offsetPts: 4 }));
+  assert(t.exitReason === 'BREAKEVEN' && t.stopSignalTs === `${D} 11:30`, 'breakeven: armed at +0.75R, close below entry + 4 → exit');
+  t = sim({ '11:00': 10100, '11:30': 10058 }, exitRules.breakeven({ activateR: 0.75, offsetPts: 4 }));
+  assert(t.exitReason === 'EOD', 'breakeven not armed at +45 (< 0.75R)');
+  t = sim({ '11:00': 10120, '11:30': 9970 }, exitRules.breakeven({ activateR: 0.75, offsetPts: 4 }));
+  assert(t.exitReason === 'STOP', 'OR stop takes precedence when both fire on the same close');
+
+  const ema5 = new Map([[`${D} 11:04`, { close: 10090, ema: 10095 }], [`${D} 10:44`, { close: 10058, ema: 10070 }]]);
+  t = sim({ '11:00': 10100, '11:04': 10090 }, exitRules.emaTrail({ activateR: 0.5, ema5 }));
+  assert(t.exitReason === 'EMA_TRAIL' && t.stopSignalTs === `${D} 11:04`, '5m close below EMA after +0.5R → exit at next open');
+  t = sim({}, exitRules.emaTrail({ activateR: 0.5, ema5 }));
+  assert(t.exitReason === 'EOD', 'EMA trail ignores 5m closes below EMA before +0.5R');
+
+  const bars5 = exitRules.build5mEma([
+    ...makeDay(D, { '09:19': 10010, '09:24': 10020, '09:29': 10030 }, { lastTime: '09:29' }),
+  ], 2);
+  const k = [...bars5.keys()];
+  assert(k[0] === `${D} 09:24` && k[1] === `${D} 09:29`, '5m bars keyed by their last minute (09:24, 09:29); EMA starts after the seed');
+  assert(bars5.get(`${D} 09:24`).ema === 10015 && Math.abs(bars5.get(`${D} 09:29`).ema - (10030 * 2 / 3 + 10015 / 3)) < 1e-9,
+    '5m EMA: SMA seed then 2/(n+1) smoothing');
+
+  const pe = exitRules.prevDailyEma([
+    { date: '2025-01-01', close: 100 }, { date: '2025-01-02', close: 110 }, { date: '2025-01-03', close: 130 },
+  ], 2);
+  assert(!pe.has('2025-01-02') && pe.get('2025-01-03') === 105, 'daily EMA for a date uses closes up to the previous day only');
 
   console.log(`\n${'═'.repeat(64)}\n  Phase 12: ${passed} passed, ${failed} failed\n`);
   process.exit(failed ? 1 : 0);

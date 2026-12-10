@@ -30,6 +30,7 @@
     "test:phase12": "node tests/test-phase12.js",
     "intraday:sync": "node sync-intraday.js --upstox --symbol NIFTY",
     "orb:backtest": "node orb-backtest.js",
+    "orb:optimize": "node orb-optimize.js --cost 4",
     "web:install": "npm --prefix web install",
     "web:dev": "npm --prefix web run dev",
     "web:build": "npm --prefix web run build",

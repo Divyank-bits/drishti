@@ -141,6 +141,8 @@ sync-daily.js                  ← CLI: sync daily candles from NSE CM Bhavcopy 
 
 sync-intraday.js               ← Phase 12 CLI: --upstox | --csv | --coverage
 orb-backtest.js                ← Phase 12 CLI: ORB backtest report (+ --json export)
+orb-optimize.js                ← Phase 12 research CLI: exit rules / filters, IS 2022–2024 vs OOS 2025–2026
+backtest/orb-exit-rules.js     ← Phase 12 research: giveback, 5m EMA trail, breakeven, targets, EMA inputs
 
 /api
   orb-routes.js                ← Phase 12: /api/orb/{meta,results,day} (mounted by report-server.js)
@@ -190,6 +192,7 @@ node sync-intraday.js --coverage --symbol NIFTY           # days stored, partial
 npm run orb:backtest                                      # all setups, all stored data
 node orb-backtest.js --setups A,B --from 2024-01-01 --cost 4 --json backtest-results/orb.json
 npm run test:phase12
+npm run orb:optimize                                      # exit-rule / filter study, IS vs OOS, cost 4
 
 # Phase 12 — ORB web UI (report server on :3000 by default; set REPORT_PORT if index.js already holds it)
 npm run web:install                                       # once: install /web dependencies
