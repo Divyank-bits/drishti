@@ -4,7 +4,9 @@
  *              Downloads one file per trading day, extracts OHLCV for all
  *              requested symbols in one pass, writes to daily_candles table.
  *
- * CM equity URL:
+ * CM equity URL (UDiFF, from 2024-07-08 onwards):
+ *   https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{YYYYMMDD}_F_0000.csv.zip
+ * CM equity URL (legacy, before 2024-07-08):
  *   https://nsearchives.nseindia.com/content/historical/EQUITIES/YYYY/MMM/cm{DDMMMYYYY}bhav.csv.zip
  *
  * NSE indices URL:
@@ -43,8 +45,13 @@ function isoToNse(isoDate) {
   };
 }
 
+const UDIFF_CUTOFF = '2024-07-08';
+
 function cmUrl(isoDate) {
-  const { dd, mon, yyyy } = isoToNse(isoDate);
+  const { dd, mm, mon, yyyy } = isoToNse(isoDate);
+  if (isoDate >= UDIFF_CUTOFF) {
+    return `https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_${yyyy}${mm}${dd}_F_0000.csv.zip`;
+  }
   return `https://nsearchives.nseindia.com/content/historical/EQUITIES/${yyyy}/${mon}/cm${dd}${mon}${yyyy}bhav.csv.zip`;
 }
 
@@ -108,34 +115,47 @@ function unzipBuffer(buf) {
 // ── CSV parsers ───────────────────────────────────────────────────────────────
 
 /**
- * Parse NSE CM bhavcopy CSV.
- * Columns: SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,TOTTRDQTY,...
- * Only keeps SERIES=EQ rows that match symbolSet.
+ * Parse NSE CM bhavcopy CSV (UDiFF for >= 2024-07-08, legacy before 2024-07-08).
+ * Matches columns by header name and throws if any required column is missing.
+ * Only keeps EQ series rows that match symbolSet.
  */
 function parseCMCsv(csvText, symbolSet, isoDate) {
   const lines = csvText.split('\n').map(l => l.trim()).filter(l => l.length > 0);
-  if (lines.length < 2) return [];
+  if (lines.length < 2) {
+    throw new Error(`${isoDate}: CM CSV is empty or has no data rows`);
+  }
 
   const header = lines[0].split(',').map(h => h.trim().toUpperCase());
-  const col = name => header.indexOf(name);
+  const col = name => header.indexOf(name.toUpperCase());
 
-  const iSym   = col('SYMBOL');
-  const iSer   = col('SERIES');
-  const iOpen  = col('OPEN');
-  const iHigh  = col('HIGH');
-  const iLow   = col('LOW');
-  const iClose = col('CLOSE');
-  const iVol   = col('TOTTRDQTY');
+  const isUdiff = isoDate >= UDIFF_CUTOFF;
+  const requiredCols = isUdiff
+    ? ['TckrSymb', 'SctySrs', 'OpnPric', 'HghPric', 'LwPric', 'ClsPric', 'TtlTradgVol']
+    : ['SYMBOL', 'SERIES', 'OPEN', 'HIGH', 'LOW', 'CLOSE', 'TOTTRDQTY'];
 
-  if (iSym === -1 || iClose === -1) {
-    log('WARN', `${isoDate}: unrecognised CM CSV header: ${lines[0].slice(0, 100)}`);
-    return [];
+  const indices = {};
+  const missing = [];
+  for (const name of requiredCols) {
+    const idx = col(name);
+    if (idx === -1) missing.push(name);
+    else indices[name] = idx;
   }
+  if (missing.length > 0) {
+    throw new Error(`${isoDate}: missing required CM CSV column(s): ${missing.join(', ')}`);
+  }
+
+  const iSym   = indices[requiredCols[0]];
+  const iSer   = indices[requiredCols[1]];
+  const iOpen  = indices[requiredCols[2]];
+  const iHigh  = indices[requiredCols[3]];
+  const iLow   = indices[requiredCols[4]];
+  const iClose = indices[requiredCols[5]];
+  const iVol   = indices[requiredCols[6]];
 
   const rows = [];
   for (let i = 1; i < lines.length; i++) {
     const parts = lines[i].split(',');
-    if (parts.length < 6) continue;
+    if (parts.length < requiredCols.length) continue;
 
     const symbol = (parts[iSym] || '').trim();
     if (!symbolSet.has(symbol)) continue;
@@ -241,12 +261,16 @@ async function syncSymbols(symbols, from, to, { concurrency = 2 } = {}) {
   log('INFO', `Symbols: ${symbols.join(', ')} | ${days.length} trading days | ${from} → ${to}`);
 
   let synced = 0, skipped = 0, errors = 0;
+  let consecutiveFailures = 0;
 
   for (let i = 0; i < days.length; i += concurrency) {
     const batch = days.slice(i, i + concurrency);
 
-    await Promise.all(batch.map(async (date) => {
+    const results = await Promise.all(batch.map(async (date) => {
       const rows = [];
+      let failed = false;
+      let errMessage = null;
+      let isHoliday = false;
 
       // ── Equity (CM bhavcopy ZIP) ────────────────────────────────────────────
       if (equitySet.size > 0) {
@@ -258,36 +282,66 @@ async function syncSymbols(symbols, from, to, { concurrency = 2 } = {}) {
           const csv = await unzipBuffer(buf);
           rows.push(...parseCMCsv(csv, equitySet, date));
         } catch (err) {
-          if (err.message.includes('404')) {
+          if (err.message.includes('HTTP 404')) {
             log('DEBUG', `${date}: CM bhavcopy not found (holiday or future date)`);
-            skipped++;
-            return;   // also skip index for this day — market was closed
+            isHoliday = true;
+            return { date, status: 'holiday', rows };
           }
           log('WARN', `${date} equity: ${err.message}`);
-          errors++;
+          failed = true;
+          errMessage = err.message;
         }
       }
 
       // ── Indices (plain CSV, no ZIP) ─────────────────────────────────────────
-      if (indexSet.size > 0) {
+      if (indexSet.size > 0 && !isHoliday) {
         try {
           const buf = await fetchBuffer(indexUrl(date));
           const csv = buf.toString('utf8');
           rows.push(...parseIndexCsv(csv, indexSet, date));
         } catch (err) {
-          if (!err.message.includes('404')) {
+          if (err.message.includes('HTTP 404')) {
+            if (equitySet.size === 0) {
+              log('DEBUG', `${date}: index CSV not found (holiday or future date)`);
+              return { date, status: 'holiday', rows };
+            }
+          } else {
             log('WARN', `${date} index: ${err.message}`);
+            failed = true;
+            errMessage = errMessage || err.message;
           }
         }
       }
 
-      if (rows.length === 0) return;
+      if (failed) {
+        return { date, status: 'failed', errMessage, rows };
+      }
 
       for (const row of rows) writeDaily(row);
-      const stored = [...new Set(rows.map(r => r.symbol))].join(', ');
-      log('INFO', `${date}: ${rows.length} row(s) stored [${stored}]`);
-      synced++;
+      if (rows.length > 0) {
+        const stored = [...new Set(rows.map(r => r.symbol))].join(', ');
+        log('INFO', `${date}: ${rows.length} row(s) stored [${stored}]`);
+      }
+      return { date, status: rows.length > 0 ? 'ok' : 'empty', rows };
     }));
+
+    for (const r of results) {
+      if (r.status === 'holiday') {
+        skipped++;
+        consecutiveFailures = 0;
+      } else if (r.status === 'failed') {
+        errors++;
+        consecutiveFailures++;
+        if (consecutiveFailures >= 3) {
+          throw new Error(
+            `Aborting sync after ${consecutiveFailures} consecutive weekday download failures (last: ${r.date} — ${r.errMessage})`
+          );
+        }
+      } else {
+        consecutiveFailures = 0;
+        if (r.status === 'ok') synced++;
+      }
+    }
   }
 
   log('INFO', `Done — synced=${synced} skipped=${skipped} errors=${errors}`);
